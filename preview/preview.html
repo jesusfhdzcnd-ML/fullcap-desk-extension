@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vista Previa — FullCap Desk</title>
+  <link rel="stylesheet" href="./preview.css">
+</head>
+<body>
+  <header class="toolbar">
+    <div class="toolbar-left">
+      <div class="brand">
+        <img src="../icons/icon32.png" alt="Logo" class="logo">
+        <div>
+          <h1 id="pageTitle" class="title">Cargando captura...</h1>
+          <div id="metaInfo" class="meta">Preparando lienzo...</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="toolbar-controls">
+      <div class="control-group" id="layerControls">
+        <label class="pill-toggle">
+          <input id="chkHudbar" type="checkbox" checked>
+          <span>Hudbar (Pestañas + URL)</span>
+        </label>
+        <label class="pill-toggle">
+          <input id="chkTaskbar" type="checkbox" checked>
+          <span>Barra de tareas / Dock</span>
+        </label>
+        <label class="pill-toggle">
+          <input id="chkCropWindow" type="checkbox">
+          <span>Recortar al ancho de la ventana</span>
+        </label>
+      </div>
+
+      <div class="control-group seam-group" id="seamControls">
+        <label class="slider-item">
+          <span>Unión superior: <strong id="lblTopAdjust">0 px</strong></span>
+          <input id="rngTopAdjust" type="range" min="-30" max="30" value="0">
+        </label>
+        <label class="slider-item">
+          <span>Unión inferior: <strong id="lblBottomAdjust">0 px</strong></span>
+          <input id="rngBottomAdjust" type="range" min="-30" max="30" value="0">
+        </label>
+        <button id="btnResetSeam" class="btn-ghost" type="button" title="Restablecer ajuste fino">Restablecer</button>
+      </div>
+
+      <div class="control-group zoom-group">
+        <button id="btnZoomOut" class="btn-icon" type="button" title="Alejar">−</button>
+        <span id="lblZoom" class="zoom-label">Ajustar</span>
+        <button id="btnZoomIn" class="btn-icon" type="button" title="Acercar">+</button>
+        <button id="btnZoomFit" class="btn-ghost" type="button">Ajustar</button>
+        <button id="btnZoom100" class="btn-ghost" type="button">100%</button>
+      </div>
+    </div>
+
+    <div class="toolbar-exports">
+      <button id="btnDownloadPng" class="btn-export" data-fmt="png" type="button">Descargar PNG</button>
+      <button id="btnDownloadJpg" class="btn-export" data-fmt="jpeg" type="button">Descargar JPG</button>
+      <button id="btnDownloadWebp" class="btn-export" data-fmt="webp" type="button">Descargar WebP</button>
+      <button id="btnDownloadPdf" class="btn-export" data-fmt="pdf" type="button">Descargar PDF</button>
+      <button id="btnCopy" class="btn-copy" type="button">Copiar al portapapeles</button>
+    </div>
+  </header>
+
+  <div id="bannerArea" class="banner-area hidden"></div>
+
+  <main id="stage" class="stage">
+    <div id="loadingBox" class="loading-box">Procesando y uniendo captura...</div>
+    <div id="canvasWrap" class="canvas-wrap hidden">
+      <canvas id="previewCanvas"></canvas>
+    </div>
+  </main>
+
+  <footer class="author-footer">
+    <span>FullCap Desk · Hecho por <strong>Jesus Faustino Hernandez Conde</strong></span>
+    <a href="https://github.com/jesusfhdzcnd-ML" target="_blank" rel="noopener noreferrer" class="author-link">github.com/jesusfhdzcnd-ML</a>
+  </footer>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="./preview.js"></script>
+</body>
+</html>

@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FullCap Desk</title>
+  <link rel="stylesheet" href="./popup.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <div class="brand">
+        <img src="../icons/icon32.png" alt="Logo" class="brand-icon">
+        <div class="brand-meta">
+          <h1 class="brand-title">FullCap Desk</h1>
+          <div id="tabTitle" class="tab-title">Cargando...</div>
+        </div>
+      </div>
+      <kbd id="shortcutBadge" class="kbd" title="Atajo de teclado">Alt+Shift+S</kbd>
+    </header>
+
+    <div id="restrictedWarn" class="warn-box hidden">
+      Página interna del navegador: solo permite capturar pantalla visible (sin desplazamiento ni traducción).
+    </div>
+
+    <section class="actions">
+      <button id="btnFullDesk" class="btn-primary" type="button">
+        <span class="btn-main-text">Capturar Página Completa + Hudbar + Barra de tareas</span>
+      </button>
+
+      <div class="secondary-row">
+        <button id="btnPageOnly" class="btn-secondary" type="button">
+          Solo Página Completa
+        </button>
+        <button id="btnVisibleDesk" class="btn-secondary" type="button">
+          Solo Pantalla Visible
+        </button>
+      </div>
+      <label class="setting-toggle">
+        <span>Descargar captura automáticamente al terminar</span>
+        <input id="optAutoDownloadCapture" type="checkbox">
+      </label>
+      <div id="captureError" class="translate-error hidden"></div>
+    </section>
+
+    <section class="settings" id="translateSection">
+      <div class="settings-header">
+        <span class="settings-title">Traducción de página</span>
+        <span id="translateStatus" class="status-pill">Comprobando...</span>
+      </div>
+
+      <div class="secondary-row">
+        <button id="btnTranslateEn" class="btn-translate" type="button">
+          Traducir al Inglés (EN)
+        </button>
+        <button id="btnTranslateEs" class="btn-translate" type="button">
+          Traducir al Español (ES)
+        </button>
+      </div>
+
+      <div class="lang-row">
+        <select id="optTranslateLang" aria-label="Otros idiomas"></select>
+        <button id="btnTranslateNow" class="btn-secondary btn-compact" type="button">
+          Traducir
+        </button>
+        <button id="btnRestoreTranslate" class="btn-secondary btn-compact" type="button" disabled>
+          Original
+        </button>
+      </div>
+
+      <div class="engine-row">
+        <select id="optTranslateProvider" aria-label="Motor de traducción"></select>
+        <button id="btnWarmLocalTranslator" class="btn-secondary btn-compact hidden" type="button" title="Descarga el modelo neuronal local de Chrome para traducir al instante sin límites">
+          Activar IA local
+        </button>
+      </div>
+
+      <div id="translateError" class="translate-error hidden"></div>
+
+      <div class="shortcut-translate-row">
+        <label class="setting-toggle shortcut-translate-label">
+          <input id="optTranslateOnShortcut" type="checkbox" checked>
+          <span>Traducir con <kbd id="shortcutTranslateKbd" class="kbd kbd-inline">Alt+Shift+S</kbd></span>
+        </label>
+        <select id="optShortcutTranslateLang" aria-label="Idioma de traducción al usar atajo"></select>
+      </div>
+
+      <label class="setting-toggle">
+        <span>Traducir automáticamente antes de capturar</span>
+        <input id="optAutoTranslateCapture" type="checkbox">
+      </label>
+
+      <label class="setting-toggle">
+        <span>Traducción rápida al capturar (omitir pie)</span>
+        <input id="optFastTranslateCapture" type="checkbox" checked>
+      </label>
+
+      <label class="setting-toggle">
+        <span>Auto-traducir páginas al cargar</span>
+        <input id="optAutoTranslateLoad" type="checkbox">
+      </label>
+    </section>
+
+    <section class="settings" id="expandSection">
+      <div class="settings-header">
+        <span class="settings-title">Viñetas, pestañas y acordeones</span>
+        <span id="expandStatus" class="status-pill muted">Sin desplegar</span>
+      </div>
+
+      <div class="secondary-row">
+        <button id="btnExpandNow" class="btn-expand" type="button">
+          Desplegar viñetas ahora
+        </button>
+        <button id="btnCollapseNow" class="btn-secondary" type="button" disabled>
+          Contraer
+        </button>
+      </div>
+
+      <label class="setting-toggle">
+        <span>Desplegar automáticamente antes de capturar</span>
+        <input id="optAutoExpandCapture" type="checkbox" checked>
+      </label>
+
+      <label class="setting-toggle">
+        <span>Auto-desplegar al abrir páginas</span>
+        <input id="optAutoExpandLoad" type="checkbox">
+      </label>
+    </section>
+
+    <section id="commentSection" class="settings-section comment-section">
+      <div class="section-heading">
+        <span>Comentarios Project Spark</span>
+        <kbd id="commentShortcutBadge" class="badge subtle-badge">Alt+Shift+C</kbd>
+      </div>
+      <div class="actions">
+        <button id="btnOpenCommentPanel" class="btn btn-comment">
+          <span class="btn-title">Abrir panel de comentarios</span>
+          <span class="btn-sub">Normal, SparkCV, NEM y Cosmo + Note</span>
+        </button>
+      </div>
+    </section>
+
+    <details class="advanced-details">
+      <summary>Opciones avanzadas de captura</summary>
+      <div class="advanced-body">
+        <label class="setting-toggle">
+          <span>Ocultar encabezados/barras fijas repetidas</span>
+          <input id="optHideSticky" type="checkbox" checked>
+        </label>
+
+        <label class="setting-row">
+          <span>Espera por desplazamiento</span>
+          <select id="optStepDelay">
+            <option value="550">550 ms (Rápido)</option>
+            <option value="800">800 ms (Estándar)</option>
+            <option value="1200">1200 ms (Páginas pesadas)</option>
+          </select>
+        </label>
+
+        <label class="setting-row">
+          <span>Formato rápido</span>
+          <select id="optFormat">
+            <option value="png">PNG (Sin pérdida)</option>
+            <option value="jpeg">JPG (Ligero)</option>
+            <option value="webp">WebP (Compacto)</option>
+            <option value="pdf">PDF (1 página)</option>
+          </select>
+        </label>
+
+        <div class="tip-inline">
+          Elige <strong>"Toda la pantalla"</strong> en el selector; en macOS habilita <em>Grabación de pantalla</em>.
+        </div>
+      </div>
+    </details>
+
+    <footer class="author-footer">
+      <span>Hecho por <strong>Jesus Faustino Hernandez Conde</strong></span>
+      <a href="https://github.com/jesusfhdzcnd-ML" target="_blank" rel="noopener noreferrer" class="author-link">github.com/jesusfhdzcnd-ML</a>
+    </footer>
+  </div>
+  <script type="module" src="./popup.js"></script>
+</body>
+</html>

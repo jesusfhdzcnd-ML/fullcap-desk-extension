@@ -1,0 +1,739 @@
+/**
+ * Utilidades geométricas puras (sin dependencias de DOM ni APIs de navegador) para:
+ * - Clasificación de URLs restringidas / seguras
+ * - Emparejamiento ventana <-> monitor
+ * - Cálculo de recorte de tiles al hacer scroll
+ * - Alineación en 3 etapas (estimación geométrica, búsqueda por gradiente, respaldo por borde)
+ * - Cálculo de composición final (hudbar + página completa + márgenes + barra de tareas)
+ */
+
+const RESTRICTED_PREFIXES = [
+  'chrome://',
+  'chrome-untrusted://',
+  'edge://',
+  'chrome-extension://',
+  'extension://',
+  'about:',
+  'view-source:',
+  'devtools://',
+  'chrome-search://',
+];
+
+const RESTRICTED_HOSTS = [
+  'chrome.google.com/webstore',
+  'chromewebstore.google.com',
+  'microsoftedge.microsoft.com/addons',
+];
+
+/**
+ * Determina si una URL es interna o restringida por Chrome/Edge (no permite scripting ni scroll DOM).
+ * @param {string | undefined | null} url
+ * @returns {boolean}
+ */
+export function isRestrictedUrl(url) {
+  if (!url || typeof url !== 'string') return true;
+  const lower = url.toLowerCase();
+  if (RESTRICTED_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
+    return true;
+  }
+  return RESTRICTED_HOSTS.some((host) => lower.includes(host));
+}
+
+/**
+ * Determina si el contexto de la pestaña soporta getUserMedia() en content script sin ventana puente.
+ * @param {string | undefined | null} url
+ * @returns {boolean}
+ */
+export function isSecureForContentCapture(url) {
+  if (!url || typeof url !== 'string' || isRestrictedUrl(url)) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'https:') return true;
+    if (parsed.protocol === 'http:') {
+      return (
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === '[::1]'
+      );
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Encuentra el monitor físico (`chrome.system.display`) donde reside la ventana del navegador.
+ * @param {{ left?: number, top?: number, width?: number, height?: number } | null} win
+ * @param {Array<{ id?: string, isPrimary?: boolean, bounds: { left: number, top: number, width: number, height: number } }>} displays
+ */
+export function findDisplayForWindow(win, displays) {
+  if (!Array.isArray(displays) || displays.length === 0) return null;
+  if (!win || typeof win.left !== 'number' || typeof win.top !== 'number') {
+    return displays.find((d) => d.isPrimary) || displays[0];
+  }
+
+  const w = Math.max(1, win.width || 800);
+  const h = Math.max(1, win.height || 600);
+  const cx = win.left + w / 2;
+  const cy = win.top + h / 2;
+
+  for (const d of displays) {
+    const b = d.bounds;
+    if (cx >= b.left && cx < b.left + b.width && cy >= b.top && cy < b.top + b.height) {
+      return d;
+    }
+  }
+
+  let bestDisplay = null;
+  let bestArea = -1;
+  for (const d of displays) {
+    const b = d.bounds;
+    const ix = Math.max(0, Math.min(win.left + w, b.left + b.width) - Math.max(win.left, b.left));
+    const iy = Math.max(0, Math.min(win.top + h, b.top + b.height) - Math.max(win.top, b.top));
+    const area = ix * iy;
+    if (area > bestArea) {
+      bestArea = area;
+      bestDisplay = d;
+    }
+  }
+  if (bestArea > 0 && bestDisplay) return bestDisplay;
+
+  return displays.find((d) => d.isPrimary) || displays[0];
+}
+
+/**
+ * Calcula las coordenadas exactas de origen y destino al pegar un tile en el lienzo de página completa,
+ * evitando duplicar solapamientos en el último scroll.
+ * @param {object} params
+ * @param {number} params.actualY - Posición Y CSS real después del scroll.
+ * @param {number} params.prevCoveredBottom - Y CSS máxima ya cubierta por tiles anteriores.
+ * @param {number} params.viewportHeight - Altura CSS del área visible desplazable.
+ * @param {number} params.tilePixelHeight - Altura en píxeles reales del tile capturado.
+ * @param {number} params.tileScaleY - Factor real píxeles / CSS vertical del tile.
+ */
+export function computeTileDrawRect({
+  actualY,
+  prevCoveredBottom,
+  viewportHeight,
+  tilePixelHeight,
+  tileScaleY,
+}) {
+  if (prevCoveredBottom <= 0) {
+    return {
+      srcY: 0,
+      srcH: tilePixelHeight,
+      dstY: 0,
+      newCoveredBottom: actualY + viewportHeight,
+      overlapCss: 0,
+    };
+  }
+
+  const overlapCss = Math.max(0, prevCoveredBottom - actualY);
+  if (overlapCss >= viewportHeight) {
+    return {
+      srcY: tilePixelHeight,
+      srcH: 0,
+      dstY: Math.round(prevCoveredBottom * tileScaleY),
+      newCoveredBottom: prevCoveredBottom,
+      overlapCss,
+    };
+  }
+
+  const srcY = Math.min(tilePixelHeight, Math.max(0, Math.round(overlapCss * tileScaleY)));
+  const srcH = Math.max(0, tilePixelHeight - srcY);
+  const dstY =
+    actualY <= prevCoveredBottom
+      ? Math.round(prevCoveredBottom * tileScaleY)
+      : Math.round(actualY * tileScaleY);
+
+  return {
+    srcY,
+    srcH,
+    dstY,
+    newCoveredBottom: actualY + viewportHeight,
+    overlapCss,
+  };
+}
+
+function clamp(val, min, max) {
+  return Math.max(min, Math.min(max, val));
+}
+
+/**
+ * Etapa 1: Estimación geométrica inicial del rectángulo del viewport dentro de `screenFrame`.
+ * @param {object} params
+ */
+export function estimateViewportRect({
+  screenW,
+  screenH,
+  viewportW,
+  viewportH,
+  tileW = 0,
+  tileH = 0,
+  tabZoom = 0,
+  win,
+  display,
+  metrics,
+}) {
+  const dispBounds = display?.bounds || {
+    left: 0,
+    top: 0,
+    width: screenW / (metrics?.devicePixelRatio || 1),
+    height: screenH / (metrics?.devicePixelRatio || 1),
+  };
+
+  const scaleX = dispBounds.width > 0 ? screenW / dispBounds.width : metrics?.devicePixelRatio || 1;
+  const scaleY = dispBounds.height > 0 ? screenH / dispBounds.height : scaleX;
+
+  let zoom = 1;
+  if (Number.isFinite(tabZoom) && tabZoom > 0.1 && tabZoom <= 5) {
+    zoom = tabZoom;
+  } else if (metrics?.devicePixelRatio > 0 && scaleX > 0) {
+    zoom = metrics.devicePixelRatio / scaleX;
+  } else if (tileW > 0 && viewportW > 0 && scaleX > 0) {
+    zoom = tileW / (viewportW * scaleX);
+  }
+  if (!Number.isFinite(zoom) || zoom <= 0.1 || zoom > 5) {
+    zoom = 1;
+  }
+
+  // window.innerWidth/innerHeight están en CSS px escalados por el zoom del navegador;
+  // chrome.windows.get y chrome.system.display reportan DIPs del SO (sin zoom de página).
+  const viewportWDip = viewportW * zoom;
+  const viewportHDip = viewportH * zoom;
+
+  const vpW = Math.min(screenW, Math.max(1, Math.round(viewportWDip * scaleX)));
+  const vpH = Math.min(screenH, Math.max(1, Math.round(viewportHDip * scaleY)));
+
+  const winLeftDip = win?.left ?? metrics?.screenX ?? dispBounds.left;
+  const winTopDip = win?.top ?? metrics?.screenY ?? dispBounds.top;
+  const winOuterWDip = win?.width ?? metrics?.outerWidth ?? viewportWDip;
+  const winOuterHDip = win?.height ?? metrics?.outerHeight ?? viewportHDip + 96;
+
+  const winLeftRel = winLeftDip - dispBounds.left;
+  const winTopRel = winTopDip - dispBounds.top;
+
+  const isMaximized =
+    win?.state === 'maximized' ||
+    win?.state === 'fullscreen' ||
+    (winLeftRel < -2 && winOuterWDip > dispBounds.width + 4);
+
+  const horizDiffDip = Math.max(0, winOuterWDip - viewportWDip);
+  const leftChromeDip = horizDiffDip <= 24 ? horizDiffDip / 2 : 0;
+
+  // En Windows maximizado, el borde invisible DWM (~8 DIPs) empuja top y suma altura abajo
+  const bottomBorderDip = isMaximized && winTopRel < 0 ? Math.abs(winTopRel) : 0;
+  const topChromeDip = Math.max(0, winOuterHDip - viewportHDip - bottomBorderDip);
+
+  const estX = clamp(Math.round((winLeftRel + leftChromeDip) * scaleX), 0, Math.max(0, screenW - vpW));
+  const estY = clamp(Math.round((winTopRel + topChromeDip) * scaleY), 0, Math.max(0, screenH - vpH));
+
+  // Región de búsqueda plausible: cubre toda la ventana del navegador (+ margen) para soportar
+  // Edge Vertical Tabs, Edge Sidebar, barra de marcadores o notificaciones superiores.
+  const marginX = Math.round(24 * scaleX);
+  const marginY = Math.round(32 * scaleY);
+  const winLeftPx = Math.round(winLeftRel * scaleX);
+  const winTopPx = Math.round(winTopRel * scaleY);
+  const winRightPx = Math.round((winLeftRel + winOuterWDip) * scaleX);
+  const winBottomPx = Math.round((winTopRel + winOuterHDip) * scaleY);
+
+  const minX = clamp(Math.min(estX - marginX, winLeftPx - marginX), 0, Math.max(0, screenW - vpW));
+  const maxX = clamp(Math.max(estX + marginX, winRightPx - vpW + marginX), minX, Math.max(0, screenW - vpW));
+  const minY = clamp(Math.min(estY - marginY, winTopPx), 0, Math.max(0, screenH - vpH));
+  const maxY = clamp(
+    Math.max(estY + marginY, winBottomPx - vpH + marginY, winTopPx + Math.round(320 * scaleY)),
+    minY,
+    Math.max(0, screenH - vpH),
+  );
+
+  return {
+    x: estX,
+    y: estY,
+    width: vpW,
+    height: vpH,
+    scaleX,
+    scaleY,
+    zoom,
+    searchBounds: { minX, maxX, minY, maxY },
+  };
+}
+
+/**
+ * Calcula estadísticas de luminancia de `vpRgba` excluyendo la banda inferior central donde
+ * Chromium dibuja la barra flotante "está compartiendo la pantalla".
+ */
+function computeViewportStats(vpRgba, vpW, vpH) {
+  const stepX = Math.max(1, Math.floor(vpW / 40));
+  const stepY = Math.max(1, Math.floor(vpH / 40));
+  let sum = 0;
+  let sumSq = 0;
+  let count = 0;
+
+  for (let y = 0; y < vpH; y += stepY) {
+    const inBottomBand = vpH >= 80 && y >= vpH * 0.78;
+    for (let x = 0; x < vpW; x += stepX) {
+      if (inBottomBand && x >= vpW * 0.22 && x <= vpW * 0.78) continue;
+      const idx = (y * vpW + x) * 4;
+      const lum = 0.299 * vpRgba[idx] + 0.587 * vpRgba[idx + 1] + 0.114 * vpRgba[idx + 2];
+      sum += lum;
+      sumSq += lum * lum;
+      count++;
+    }
+  }
+
+  if (count === 0) return { mean: 0, stdDev: 0 };
+  const mean = sum / count;
+  const variance = Math.max(0, sumSq / count - mean * mean);
+  return { mean, stdDev: Math.sqrt(variance) };
+}
+
+/**
+ * Selecciona hasta 8 parches espacialmente distribuidos con alto gradiente de bordes,
+ * evitando estrictamente la zona inferior central de la barra flotante de Chromium.
+ */
+function selectHighGradientPatches(vpRgba, vpW, vpH) {
+  const patchSize = Math.min(32, Math.floor(vpW / 4), Math.floor(vpH / 4));
+  if (patchSize < 8) return [];
+
+  const gridCols = 4;
+  const gridRows = 3;
+  const maxSafeY = vpH - patchSize;
+  const maxSafeX = vpW - patchSize;
+  const cellW = Math.max(patchSize, Math.floor(vpW / gridCols));
+  const cellH = Math.max(patchSize, Math.floor(vpH / gridRows));
+
+  const rowBuckets = Array.from({ length: gridRows }, () => []);
+
+  for (let gy = 0; gy < gridRows; gy++) {
+    for (let gx = 0; gx < gridCols; gx++) {
+      const startX = Math.min(maxSafeX, gx * cellW);
+      const startY = Math.min(maxSafeY, gy * cellH);
+      const endX = Math.min(maxSafeX, (gx + 1) * cellW - patchSize);
+      const endY = Math.min(maxSafeY, (gy + 1) * cellH - patchSize);
+      const step = Math.max(4, Math.floor(patchSize / 2));
+
+      let bestLocal = null;
+
+      for (let py = startY; py <= endY; py += step) {
+        for (let px = startX; px <= endX; px += step) {
+          // Excluir banda inferior central ("está compartiendo su pantalla")
+          if (
+            vpH >= 80 &&
+            px + patchSize > vpW * 0.20 &&
+            px < vpW * 0.80 &&
+            py + patchSize > vpH * 0.76
+          ) {
+            continue;
+          }
+
+          let energy = 0;
+          for (let dy = 1; dy < patchSize - 1; dy += 2) {
+            const rowOffset = (py + dy) * vpW;
+            const nextRowOffset = (py + dy + 1) * vpW;
+            for (let dx = 1; dx < patchSize - 1; dx += 2) {
+              const i0 = (rowOffset + px + dx) * 4;
+              const ir = i0 + 4;
+              const id = (nextRowOffset + px + dx) * 4;
+              energy +=
+                Math.abs(vpRgba[i0] - vpRgba[ir]) +
+                Math.abs(vpRgba[i0 + 1] - vpRgba[ir + 1]) +
+                Math.abs(vpRgba[i0 + 2] - vpRgba[ir + 2]) +
+                Math.abs(vpRgba[i0] - vpRgba[id]) +
+                Math.abs(vpRgba[i0 + 1] - vpRgba[id + 1]) +
+                Math.abs(vpRgba[i0 + 2] - vpRgba[id + 2]);
+            }
+          }
+
+          if (!bestLocal || energy > bestLocal.energy) {
+            bestLocal = { px, py, size: patchSize, energy };
+          }
+        }
+      }
+
+      if (bestLocal && bestLocal.energy > patchSize * patchSize * 2) {
+        rowBuckets[gy].push(bestLocal);
+      }
+    }
+    rowBuckets[gy].sort((a, b) => b.energy - a.energy);
+  }
+
+  // Distribuir parches por filas (centro -> abajo -> arriba) para que un banner animado superior
+  // de alto contraste no acapare la mitad de los parches.
+  const selected = [];
+  const rowOrder = [1, 2, 0];
+  let round = 0;
+  while (selected.length < 8) {
+    let addedInRound = false;
+    for (const gy of rowOrder) {
+      if (selected.length >= 8) break;
+      const cand = rowBuckets[gy]?.[round];
+      if (cand) {
+        selected.push(cand);
+        addedInRound = true;
+      }
+    }
+    if (!addedInRound) break;
+    round++;
+  }
+
+  return selected;
+}
+
+/**
+ * Evalúa la media recortada (trimmed MAD) del mejor 60 % de parches RGB en una posición candidata (ox, oy).
+ * Tolera banners animados, carruseles o píldoras flotantes que cambien entre screenFrame y tile0.
+ */
+function scorePatchesAt(screenRgba, screenW, vpRgba, vpW, patches, ox, oy, stride) {
+  const patchMads = [];
+
+  for (let p = 0; p < patches.length; p++) {
+    const { px, py, size } = patches[p];
+    const sxBase = ox + px;
+    const syBase = oy + py;
+    let pErr = 0;
+    let pChannels = 0;
+
+    for (let dy = 0; dy < size; dy += stride) {
+      const vpRow = (py + dy) * vpW;
+      const scRow = (syBase + dy) * screenW;
+      for (let dx = 0; dx < size; dx += stride) {
+        const vi = (vpRow + px + dx) * 4;
+        const si = (scRow + sxBase + dx) * 4;
+        pErr +=
+          Math.abs(screenRgba[si] - vpRgba[vi]) +
+          Math.abs(screenRgba[si + 1] - vpRgba[vi + 1]) +
+          Math.abs(screenRgba[si + 2] - vpRgba[vi + 2]);
+        pChannels += 3;
+      }
+    }
+
+    if (pChannels > 0) {
+      patchMads.push(pErr / pChannels);
+    }
+  }
+
+  if (patchMads.length === 0) {
+    return { mad: Infinity, channels: 0 };
+  }
+
+  patchMads.sort((a, b) => a - b);
+  const keep = Math.max(1, Math.ceil(patchMads.length * 0.6));
+  let sum = 0;
+  for (let i = 0; i < keep; i++) {
+    sum += patchMads[i];
+  }
+  return { mad: sum / keep, channels: keep };
+}
+
+/**
+ * Etapa 3: Refinamiento por detección de borde horizontal barra-de-navegación -> página
+ * cuando la página es uniforme / en blanco.
+ */
+function detectHorizontalBoundaryY(screenRgba, screenW, screenH, vpRgba, vpW, estX, estY, scaleY = 1) {
+  const effScaleY = Math.max(1, scaleY || 1);
+  const searchRadius = Math.round(50 * effScaleY);
+  const minY = clamp(estY - searchRadius, 1, screenH - 2);
+  const maxY = clamp(estY + searchRadius, minY, screenH - 2);
+  const cols = 7;
+  const colPositions = [];
+  for (let c = 1; c <= cols; c++) {
+    const relX = Math.floor((vpW * c) / (cols + 1));
+    const sx = clamp(estX + relX, 0, screenW - 1);
+    colPositions.push({ relX, sx });
+  }
+
+  let bestY = estY;
+  let bestScore = -Infinity;
+
+  for (let y = minY; y <= maxY; y++) {
+    let edgeStrength = 0;
+    let vpMatchError = 0;
+
+    for (let c = 0; c < colPositions.length; c++) {
+      const { relX, sx } = colPositions[c];
+      const iCurr = (y * screenW + sx) * 4;
+      const iPrev = ((y - 1) * screenW + sx) * 4;
+      const iVp = relX * 4;
+
+      edgeStrength +=
+        Math.abs(screenRgba[iCurr] - screenRgba[iPrev]) +
+        Math.abs(screenRgba[iCurr + 1] - screenRgba[iPrev + 1]) +
+        Math.abs(screenRgba[iCurr + 2] - screenRgba[iPrev + 2]);
+
+      vpMatchError +=
+        Math.abs(screenRgba[iCurr] - vpRgba[iVp]) +
+        Math.abs(screenRgba[iCurr + 1] - vpRgba[iVp + 1]) +
+        Math.abs(screenRgba[iCurr + 2] - vpRgba[iVp + 2]);
+    }
+
+    const avgEdge = edgeStrength / (colPositions.length * 3);
+    const avgVpDiff = vpMatchError / (colPositions.length * 3);
+    const distPenalty = (Math.abs(y - estY) / effScaleY) * 0.15;
+    const score = avgEdge - 0.8 * avgVpDiff - distPenalty;
+
+    if (score > bestScore && avgEdge >= 6 && avgVpDiff <= 25) {
+      bestScore = score;
+      bestY = y;
+    }
+  }
+
+  return bestY;
+}
+
+/**
+ * Etapas 2 y 3: Localiza con precisión de 1px el viewport de la página dentro de `screenFrame`.
+ * @param {object} params
+ */
+export function findViewportInScreen({
+  screenRgba,
+  screenW,
+  screenH,
+  vpRgba,
+  vpW,
+  vpH,
+  estimate,
+  searchBounds,
+}) {
+  const estX = clamp(estimate?.x ?? 0, 0, Math.max(0, screenW - vpW));
+  const estY = clamp(estimate?.y ?? 0, 0, Math.max(0, screenH - vpH));
+
+  if (screenW < vpW || screenH < vpH || vpW < 16 || vpH < 16) {
+    return {
+      x: estX,
+      y: estY,
+      width: Math.min(vpW, screenW),
+      height: Math.min(vpH, screenH),
+      method: 'estimate',
+      confidence: 0.4,
+      mad: 0,
+      status: 'fallback',
+    };
+  }
+
+  const bounds = searchBounds || estimate?.searchBounds || {
+    minX: 0,
+    maxX: Math.max(0, screenW - vpW),
+    minY: 0,
+    maxY: Math.max(0, screenH - vpH),
+  };
+
+  const minX = clamp(bounds.minX, 0, Math.max(0, screenW - vpW));
+  const maxX = clamp(bounds.maxX, minX, Math.max(0, screenW - vpW));
+  const minY = clamp(bounds.minY, 0, Math.max(0, screenH - vpH));
+  const maxY = clamp(bounds.maxY, minY, Math.max(0, screenH - vpH));
+
+  const { stdDev } = computeViewportStats(vpRgba, vpW, vpH);
+  const patches = stdDev > 4 ? selectHighGradientPatches(vpRgba, vpW, vpH) : [];
+
+  if (patches.length === 0) {
+    const boundaryY = detectHorizontalBoundaryY(
+    screenRgba,
+    screenW,
+    screenH,
+    vpRgba,
+    vpW,
+    estX,
+    estY,
+    estimate?.scaleY || 1,
+  );
+    return {
+      x: estX,
+      y: clamp(boundaryY, 0, Math.max(0, screenH - vpH)),
+      width: vpW,
+      height: vpH,
+      method: 'boundary',
+      confidence: 0.65,
+      mad: 0,
+      status: 'fallback',
+    };
+  }
+
+  // Búsqueda gruesa (paso 4px)
+  const coarseStep = 4;
+  const topCandidates = [];
+
+  for (let y = minY; y <= maxY; y += coarseStep) {
+    for (let x = minX; x <= maxX; x += coarseStep) {
+      const res = scorePatchesAt(screenRgba, screenW, vpRgba, vpW, patches, x, y, 2);
+      if (res.channels === 0) continue;
+      const mad = res.mad;
+      if (topCandidates.length < 4 || mad < topCandidates[topCandidates.length - 1].mad) {
+        topCandidates.push({ x, y, mad });
+        topCandidates.sort((a, b) => a.mad - b.mad);
+        if (topCandidates.length > 4) {
+          topCandidates.length = 4;
+        }
+      }
+    }
+  }
+
+  // Asegurar que la estimación geométrica siempre entre en refinamiento fino
+  topCandidates.push({ x: estX, y: estY, mad: Infinity });
+
+  // Búsqueda fina (paso 1px) alrededor de los mejores candidatos
+  let bestX = estX;
+  let bestY = estY;
+  let bestMAD = Infinity;
+  const visited = new Set();
+
+  for (const cand of topCandidates) {
+    const fMinX = clamp(cand.x - 5, minX, maxX);
+    const fMaxX = clamp(cand.x + 5, minX, maxX);
+    const fMinY = clamp(cand.y - 5, minY, maxY);
+    const fMaxY = clamp(cand.y + 5, minY, maxY);
+
+    for (let y = fMinY; y <= fMaxY; y++) {
+      for (let x = fMinX; x <= fMaxX; x++) {
+        const key = y * 65536 + x;
+        if (visited.has(key)) continue;
+        visited.add(key);
+
+        const res = scorePatchesAt(screenRgba, screenW, vpRgba, vpW, patches, x, y, 1);
+        if (res.channels > 0 && res.mad < bestMAD) {
+          bestMAD = res.mad;
+          bestX = x;
+          bestY = y;
+        }
+      }
+    }
+  }
+
+  if (bestMAD < 14) {
+    return {
+      x: bestX,
+      y: bestY,
+      width: vpW,
+      height: vpH,
+      method: 'template',
+      confidence: Number(Math.max(0.5, 1 - bestMAD / 20).toFixed(3)),
+      mad: Number(bestMAD.toFixed(2)),
+      status: 'matched',
+    };
+  }
+
+  if (bestMAD > 35) {
+    return {
+      x: estX,
+      y: estY,
+      width: vpW,
+      height: vpH,
+      method: 'mismatch-fallback',
+      confidence: 0,
+      mad: Number(bestMAD.toFixed(2)),
+      status: 'mismatch',
+    };
+  }
+
+  const estScore = scorePatchesAt(screenRgba, screenW, vpRgba, vpW, patches, estX, estY, 1);
+  const estMAD = estScore.channels > 0 ? estScore.mad : Infinity;
+
+  if (bestMAD < estMAD * 0.85 && bestMAD <= 26) {
+    return {
+      x: bestX,
+      y: bestY,
+      width: vpW,
+      height: vpH,
+      method: 'template-soft',
+      confidence: Number(Math.max(0.3, 1 - bestMAD / 30).toFixed(3)),
+      mad: Number(bestMAD.toFixed(2)),
+      status: 'matched',
+    };
+  }
+
+  const boundaryY = detectHorizontalBoundaryY(
+    screenRgba,
+    screenW,
+    screenH,
+    vpRgba,
+    vpW,
+    estX,
+    estY,
+    estimate?.scaleY || 1,
+  );
+  return {
+    x: estX,
+    y: clamp(boundaryY, 0, Math.max(0, screenH - vpH)),
+    width: vpW,
+    height: vpH,
+    method: 'boundary',
+    confidence: 0.6,
+    mad: Number(bestMAD.toFixed(2)),
+    status: 'fallback',
+  };
+}
+
+/**
+ * Calcula los planos exactos de composición para combinar:
+ * - Tira superior (hudbar / menú macOS)
+ * - Página web completa desplazable (con barra de desplazamiento limpia)
+ * - Márgenes laterales no distorsionados (Edge vertical tabs, sidebar, escritorio)
+ * - Tira inferior (barra de tareas Windows / Dock macOS)
+ */
+export function computeCompositeLayout({
+  screenW,
+  screenH,
+  vpRect,
+  pageW,
+  pageH,
+  scrollbarPx = 0,
+  includeHudbar = true,
+  includeTaskbar = true,
+  cropToWindow = false,
+  topAdjustPx = 0,
+  bottomAdjustPx = 0,
+  maxHeight = 32000,
+  maxPixels = 200_000_000,
+}) {
+  const effVpX = clamp(vpRect.x, 0, Math.max(0, screenW - 1));
+  const effVpW = clamp(vpRect.width || pageW, 1, screenW - effVpX);
+  const effVpY = clamp(vpRect.y + topAdjustPx, 0, screenH);
+  const effBottomStartY = clamp(vpRect.y + vpRect.height + bottomAdjustPx, effVpY, screenH);
+
+  const hudHeight = includeHudbar ? effVpY : 0;
+  const taskbarHeight = includeTaskbar ? Math.max(0, screenH - effBottomStartY) : 0;
+
+  const cropX = cropToWindow ? effVpX : 0;
+  const outRawW = cropToWindow ? effVpW : screenW;
+  const outRawH = Math.max(1, hudHeight + pageH + taskbarHeight);
+
+  const scaleH = outRawH > maxHeight ? maxHeight / outRawH : 1;
+  const scaleP = outRawW * outRawH > maxPixels ? Math.sqrt(maxPixels / (outRawW * outRawH)) : 1;
+  const outputScale = Math.min(1, scaleH, scaleP);
+
+  const outW = outputScale < 1 ? Math.max(1, Math.floor(outRawW * outputScale)) : outRawW;
+  let outH = outputScale < 1 ? Math.max(1, Math.floor(outRawH * outputScale)) : outRawH;
+  if (outW * outH > maxPixels) {
+    outH = Math.max(1, Math.floor(maxPixels / outW));
+  }
+
+  const middleSrcH = Math.max(0, effBottomStartY - effVpY);
+  const leftWidth = cropToWindow ? 0 : effVpX;
+  const rightX = effVpX + effVpW;
+  const rightWidth = cropToWindow ? 0 : Math.max(0, screenW - rightX);
+
+  return {
+    effVpX,
+    effVpY,
+    effVpW,
+    effBottomStartY,
+    middleSrcH,
+    hudHeight,
+    taskbarHeight,
+    cropX,
+    pageDrawX: cropToWindow ? 0 : effVpX,
+    pageDrawY: hudHeight,
+    pageDrawW: effVpW,
+    pageDrawH: pageH,
+    scrollbarPx: clamp(scrollbarPx, 0, Math.max(0, effVpW - 1)),
+    leftMargin: { x: 0, width: leftWidth },
+    rightMargin: { x: rightX, width: rightWidth },
+    taskbarDrawY: hudHeight + pageH,
+    outRawW,
+    outRawH,
+    outW,
+    outH,
+    outputScale,
+    wasDownscaled: outputScale < 1,
+  };
+}
