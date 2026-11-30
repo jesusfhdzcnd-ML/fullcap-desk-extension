@@ -52,7 +52,11 @@ import {
   isSearchEngineUrl,
   isShowMoreText,
 } from '../shared/expander.js';
-import { classifyPinnedElement, shouldShowFixedElement } from '../shared/pinned.js';
+import {
+  classifyPinnedElement,
+  isObstructivePopupCandidate,
+  shouldShowFixedElement,
+} from '../shared/pinned.js';
 import {
   createCancelledError,
   formatCaptureError,
@@ -2755,12 +2759,13 @@ test('catálogo Spark incluye los 4 flujos y las 19 palabras clave oficiales de 
   assert.ok(SPARK_EXTRA_ATTRIBUTE_SUGGESTIONS.includes('Mint mark'));
   assert.ok(SPARK_EXTRA_ATTRIBUTE_SUGGESTIONS.includes('UPC'));
   assert.equal(SPARK_QUICK_RULES.length, 7);
-  assert.equal(SPARK_QUICK_RULES[0].title, 'NEW CV · Criterios de validación (prioridad)');
-  assert.ok(SPARK_QUICK_RULES.some((r) => r.title === 'Operational Guidelines (MUST)'));
+  assert.equal(SPARK_QUICK_RULES[0].title, 'NEW CV + Blank vs Item Not Available (prioridad)');
+  assert.ok(SPARK_QUICK_RULES.some((r) => r.title === 'Operational Guidelines (MUST) y Capturas (pág. 14)'));
   assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('Google Lens')));
   assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('Deccan')));
   assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('solo 1 screenshot')));
-  assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('AMBOS screenshots')));
+  assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('2 SS de búsqueda en Google + 1 SS adicional')));
+  assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('Reason Code: Blank')));
   assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('Search keyword siempre en inglés')));
   assert.ok(
     SPARK_QUICK_RULES.some((r) => r.text.includes('Color faltante = Not Sure')),
@@ -2833,13 +2838,14 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
     'WM: Volume is 2 ml, Color is Blackest Black.\nOC: Volume is 1.2 ml, Color is Blue.\nProduct attributes are different.',
   );
 
+  // Puntos 5-7: Exact Match nunca debe recibir texto adicional ni sufijo OOS en el comentario
   assert.equal(
     buildSparkComment({
       templateId: 'normal_exact',
       outOfStock: true,
       extraDetail: 'Out of stock. Exclusive brand',
     }),
-    'Product and its attributes are matching. Out of stock. Exclusive brand',
+    'Product and its attributes are matching',
   );
 
   // Out of stock por lado (WM, OC o ambos) con atributos y sin atributos
@@ -2884,27 +2890,30 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
     }),
     'WM: Size is M, Out of stock.\nOC: Size is XL, Out of stock.\nProduct attributes are different.',
   );
+  // Puntos 5-7 (QC): Exact Match, Comp 404 y WM 404 mantienen texto exacto aunque se marque OOS o extraDetail
   assert.equal(
     buildSparkComment({
       templateId: 'normal_exact',
       outOfStockWm: true,
+      extraDetail: 'No agregar esto',
     }),
-    'Product and its attributes are matching (WM: Out of stock)',
+    'Product and its attributes are matching',
   );
   assert.equal(
     buildSparkComment({
       templateId: 'normal_exact',
       outOfStockOc: true,
     }),
-    'Product and its attributes are matching (OC: Out of stock)',
+    'Product and its attributes are matching',
   );
   assert.equal(
     buildSparkComment({
-      templateId: 'normal_exact',
+      templateId: 'sparkcv_exact',
       outOfStockWm: true,
       outOfStockOc: true,
+      extraDetail: 'Extra prohibido',
     }),
-    'Product and its attributes are matching (WM: Out of stock, OC: Out of stock)',
+    'Product and its attributes are matching',
   );
   assert.equal(
     buildSparkComment({
@@ -2924,9 +2933,15 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
     'Checked Brand (Sony) — all match Walmart listing (OC: Out of stock)',
   );
 
-  assert.equal(buildSparkComment({ templateId: 'normal_comp_404' }), 'Competitor 404 error');
+  assert.equal(
+    buildSparkComment({ templateId: 'normal_comp_404', outOfStockOc: true, extraDetail: 'Extra' }),
+    'Competitor 404 error',
+  );
   assert.equal(buildSparkNote({ templateId: 'normal_comp_404' }), 'Comp 404');
-  assert.equal(buildSparkComment({ templateId: 'normal_wm_404' }), 'Walmart 404 error');
+  assert.equal(
+    buildSparkComment({ templateId: 'normal_wm_404', outOfStockWm: true, extraDetail: 'Extra' }),
+    'Walmart 404 error',
+  );
   assert.equal(buildSparkNote({ templateId: 'normal_wm_404' }), 'WM 404');
 
   assert.equal(
@@ -2937,20 +2952,18 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
     buildSparkComment({ templateId: 'sparkcv_search_title' }),
     'Based on Title',
   );
-  assert.equal(buildSparkComment({ templateId: 'normal_not_found' }), 'Not found');
+  assert.equal(buildSparkComment({ templateId: 'normal_not_found' }), 'Item Not Available On Competitor');
   assert.equal(buildSparkNote({ templateId: 'normal_not_found' }), 'N/A');
-  assert.equal(buildSparkComment({ templateId: 'sparkcv_not_found' }), 'Not found');
-  assert.equal(buildSparkNote({ templateId: 'sparkcv_not_found' }), 'N/A');
-  assert.equal(buildSparkComment({ templateId: 'cosmo_not_found' }), 'Not found');
+  assert.equal(buildSparkComment({ templateId: 'sparkcv_not_available' }), 'Item Not Available On Competitor');
+  assert.equal(buildSparkNote({ templateId: 'sparkcv_not_available' }), 'N/A');
+  assert.equal(buildSparkComment({ templateId: 'sparkcv_diff_model' }), 'Different Model Available On Competitor');
+  assert.equal(buildSparkNote({ templateId: 'sparkcv_diff_model' }), 'N/A');
+  assert.equal(buildSparkComment({ templateId: 'sparkcv_diff_size' }), 'Different Size Available On Competitor');
+  assert.equal(buildSparkNote({ templateId: 'sparkcv_diff_size' }), 'N/A');
+  assert.equal(buildSparkComment({ templateId: 'sparkcv_diff_color_count' }), 'Different Color & Count Available On Competitor');
+  assert.equal(buildSparkNote({ templateId: 'sparkcv_diff_color_count' }), 'N/A');
+  assert.equal(buildSparkComment({ templateId: 'cosmo_not_found' }), 'Item Not Available On Competitor');
   assert.equal(buildSparkNote({ templateId: 'cosmo_not_found' }), 'N/A');
-
-  const sparkcvIds = new Set(getTemplatesForWorkflow('sparkcv').map((t) => t.id));
-  for (const obsoleteId of ['sparkcv_not_available', 'sparkcv_diff_model', 'sparkcv_diff_size', 'sparkcv_diff_color_count']) {
-    assert.ok(!sparkcvIds.has(obsoleteId), `Plantilla obsoleta debe eliminarse: ${obsoleteId}`);
-  }
-  const commentsSrc = fs.readFileSync(path.join(ROOT, 'shared', 'comments.js'), 'utf8');
-  assert.ok(!commentsSrc.includes('Item Not Available On Competitor'));
-  assert.ok(!commentsSrc.includes('Different Model Available On Competitor'));
 
   assert.equal(
     buildSparkComment({
@@ -3014,7 +3027,7 @@ test('content/comment-helper.js está aislado en Shadow DOM, es IIFE válido y c
   assert.ok(helperSrc.includes('fc-explanation-wrap'));
   assert.ok(helperSrc.includes('fc-explanation-preview'));
   assert.ok(helperSrc.includes('fc-paste-explanation'));
-  assert.ok(helperSrc.includes('NEW CV · Criterios de validación'));
+  assert.ok(helperSrc.includes('NEW CV + Blank vs Item Not Available'));
   assert.ok(helperSrc.includes('no validar precio de variante'));
   assert.ok(helperSrc.includes('no usar precio de variante'));
   assert.ok(helperSrc.includes('Restored Premium'));
@@ -3029,11 +3042,13 @@ test('content/comment-helper.js está aislado en Shadow DOM, es IIFE válido y c
   assert.ok(helperSrc.includes('Operational Guidelines (MUST)'));
   assert.ok(helperSrc.includes('Google Lens'));
   assert.ok(helperSrc.includes('Deccan'));
-  assert.ok(helperSrc.includes('AMBOS screenshots'));
+  assert.ok(helperSrc.includes('2 SS de búsqueda en Google + 1 SS adicional'));
+  assert.ok(helperSrc.includes('Reason Code: Blank'));
+  assert.ok(helperSrc.includes('pop-ups/banners'));
   assert.ok(helperSrc.includes('en inglés · §12.4'));
   assert.ok(helperSrc.includes('ensamblados'));
-  assert.ok(!helperSrc.includes('Item Not Available On Competitor'));
-  assert.ok(!helperSrc.includes('Different Model Available On Competitor'));
+  assert.ok(helperSrc.includes('Item Not Available On Competitor'));
+  assert.ok(helperSrc.includes('Different Model Available On Competitor'));
   assert.ok(!helperSrc.includes('client exclusive brand'));
   assert.ok(helperSrc.includes('.body > * { flex-shrink: 0; }'));
   assert.ok(helperSrc.includes('min-height: 0;'));
@@ -3061,11 +3076,20 @@ test('getNewCvChecklist refleja los criterios NEW CV para Availability, Price Po
     { availability: 'NO', pricePoint: 'YES / NO', brandCheck: 'YES', sellerPublisher: 'Brand / Seller' },
   );
 
+  assert.equal(getNewCvChecklist({ templateId: 'cosmo_exact', outOfStock: false })?.reasonCode, 'Blank');
+  assert.equal(getNewCvChecklist({ templateId: 'cosmo_exact', outOfStock: true })?.reasonCode, 'Blank');
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStock: false })?.availability, 'YES');
+  assert.equal(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStock: false })?.reasonCode, 'Blank');
+  assert.equal(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStock: true })?.reasonCode, 'Blank');
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStock: false })?.sellerPublisher, 'Brand / Seller');
   assert.ok(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStock: false })?.note.includes('solo 1 captura'));
-  assert.ok(getNewCvChecklist({ templateId: 'sparkcv_variant_available' })?.note.includes('Google + búsqueda adicional en competidor'));
-  assert.ok(getNewCvChecklist({ templateId: 'sparkcv_not_found' })?.note.includes('Google + búsqueda adicional en competidor'));
+  assert.ok(getNewCvChecklist({ templateId: 'sparkcv_variant_available' })?.note.includes('2 capturas de búsqueda en Google + 1 captura adicional'));
+  assert.ok(getNewCvChecklist({ templateId: 'sparkcv_not_available' })?.note.includes('2 capturas de búsqueda en Google + 1 captura adicional'));
+  assert.equal(getNewCvChecklist({ templateId: 'sparkcv_not_available' })?.reasonCode, 'Item Not Available');
+  assert.equal(getNewCvChecklist({ templateId: 'sparkcv_diff_model' })?.reasonCode, 'Item Not Available');
+  assert.equal(getNewCvChecklist({ templateId: 'sparkcv_diff_size' })?.reasonCode, 'Variant Available');
+  assert.equal(getNewCvChecklist({ templateId: 'sparkcv_diff_color_count' })?.reasonCode, 'Variant Available');
+  assert.equal(getNewCvChecklist({ templateId: 'sparkcv_variant_available' })?.reasonCode, 'Variant Available');
   assert.equal(isDangerousButtonText('Sign up'), true);
   assert.equal(isDangerousButtonText('Create account'), true);
   assert.equal(isDangerousButtonText('Crear cuenta'), true);
@@ -3074,7 +3098,7 @@ test('getNewCvChecklist refleja los criterios NEW CV para Availability, Price Po
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStockWm: false, outOfStockOc: true })?.availability, 'NO');
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStockWm: true, outOfStockOc: true })?.availability, 'NO');
 
-  for (const noExactId of ['sparkcv_not_found', 'sparkcv_variant_available', 'cosmo_not_found', 'cosmo_no_match_variant', 'cosmo_comp_404']) {
+  for (const noExactId of ['sparkcv_not_available', 'sparkcv_diff_model', 'sparkcv_diff_size', 'sparkcv_diff_color_count', 'sparkcv_variant_available', 'cosmo_not_found', 'cosmo_no_match_variant', 'cosmo_comp_404']) {
     const info = getNewCvChecklist({ templateId: noExactId });
     assert.equal(info?.availability, 'N/A');
     assert.equal(info?.pricePoint, 'N/A');
@@ -3142,10 +3166,22 @@ test('buildSparkExplanation genera Explanation / supporting comments automático
   );
   assert.equal(
     buildSparkExplanation({
-      templateId: 'sparkcv_not_found',
+      templateId: 'sparkcv_not_available',
       extraDetail: 'Only open box listing found',
     }),
     'Searched competitor site and Google — exact Walmart product was not found on competitor. Only open box listing found.',
+  );
+  assert.equal(
+    buildSparkExplanation({ templateId: 'sparkcv_diff_model' }),
+    'Searched competitor site and Google — exact Walmart product was not found; only a different model is available on competitor.',
+  );
+  assert.equal(
+    buildSparkExplanation({ templateId: 'sparkcv_diff_size' }),
+    'Searched competitor site and Google — exact Walmart product was not found; only a different size is available on competitor.',
+  );
+  assert.equal(
+    buildSparkExplanation({ templateId: 'sparkcv_diff_color_count' }),
+    'Searched competitor site and Google — exact Walmart product was not found; only a different color/count is available on competitor.',
   );
   assert.equal(
     buildSparkExplanation({
@@ -3177,6 +3213,82 @@ test('buildSparkExplanation genera Explanation / supporting comments automático
   assert.equal(buildSparkExplanation({ templateId: 'nem_exact' }), '');
   assert.equal(buildSparkExplanation({ templateId: 'sparkcv_search_model' }), '');
   assert.equal(buildSparkExplanation({ templateId: 'cosmo_exp_match' }), '');
+});
+
+test('isObstructivePopupCandidate detecta pop-ups de cookies, ZIP y promos sin ocultar contenido principal', () => {
+  assert.equal(
+    isObstructivePopupCandidate({
+      tagName: 'DIV',
+      id: 'onetrust-banner-sdk',
+      position: 'fixed',
+      rect: { width: 1200, height: 140 },
+      viewportW: 1280,
+      viewportH: 720,
+    }),
+    true,
+  );
+  assert.equal(
+    isObstructivePopupCandidate({
+      tagName: 'DIV',
+      role: 'dialog',
+      ariaModal: true,
+      textSnippet: 'Ingresa tu código postal (ZIP code) para ver disponibilidad en tu tienda',
+      position: 'fixed',
+      rect: { width: 420, height: 260 },
+      viewportW: 1280,
+      viewportH: 720,
+    }),
+    true,
+  );
+  assert.equal(
+    isObstructivePopupCandidate({
+      tagName: 'DIV',
+      position: 'fixed',
+      textSnippet: 'Usamos cookies para mejorar tu experiencia. Aceptar todas · Configurar privacidad',
+      rect: { width: 1280, height: 90 },
+      viewportW: 1280,
+      viewportH: 720,
+    }),
+    true,
+  );
+  assert.equal(
+    isObstructivePopupCandidate({
+      tagName: 'DIV',
+      id: '__fullcap_spark_comment_host__',
+      position: 'fixed',
+      rect: { width: 1280, height: 720 },
+      viewportW: 1280,
+      viewportH: 720,
+    }),
+    true,
+  );
+  // No debe ocultar contenido principal ni headers/navs
+  assert.equal(
+    isObstructivePopupCandidate({
+      tagName: 'DIV',
+      id: 'cookie-wrapper-accidental',
+      containsMainContent: true,
+      position: 'fixed',
+      rect: { width: 1280, height: 720 },
+      viewportW: 1280,
+      viewportH: 720,
+    }),
+    false,
+  );
+  assert.equal(
+    isObstructivePopupCandidate({
+      tagName: 'HEADER',
+      className: 'location-banner',
+      position: 'fixed',
+      rect: { width: 1280, height: 64 },
+      viewportW: 1280,
+      viewportH: 720,
+    }),
+    false,
+  );
+  const capSrc = fs.readFileSync(path.join(ROOT, 'content', 'capture-helper.js'), 'utf8');
+  assert.ok(capSrc.includes('isObstructivePopupCandidate'));
+  assert.ok(capSrc.includes('hideObstructivePopups'));
 });
 
 test('service-worker y popup conectan correctamente el comando insert-standard-comment', () => {

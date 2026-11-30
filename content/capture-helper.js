@@ -19,6 +19,7 @@
     originalScrollY: null,
     fixedMap: new Map(),
     stickyMap: new Map(),
+    popupMap: new Map(),
   };
 
   function sleep(ms) {
@@ -391,9 +392,174 @@
     }
   }
 
+  const OBSTRUCTIVE_ID_RE =
+    /\b(?:onetrust|cookie[-_ ]?(?:banner|consent|notice|bar|modal|popup|policy|wall|settings)|gdpr|privacy[-_ ]?banner|consent[-_ ]?banner|cc-window|didomi|cookiebot|truste|zip[-_ ]?code|postal[-_ ]?code|store[-_ ]?(?:selector|locator|location|modal|banner)|location[-_ ]?(?:modal|banner|popup|prompt)|delivery[-_ ]?(?:modal|location)|modal[-_ ]?backdrop|overlay[-_ ]?backdrop|promo[-_ ]?(?:modal|popup|banner|overlay)|newsletter[-_ ]?(?:modal|popup|overlay)|subscribe[-_ ]?(?:modal|popup)|app[-_ ]?download[-_ ]?banner|smart[-_ ]?banner|interstitial|chat[-_ ]?widget|intercom|zendesk|livechat|whatsapp[-_ ]?float)\b/i;
+
+  const ZIP_LOCATION_TEXT_RE =
+    /(?:zip\s*code|c[oó]digo\s*postal|ingresa\s+tu\s+c\.?\s*p\.?|selecciona\s+tu\s+tienda|elige\s+tu\s+tienda|select\s+your\s+(?:store|location|zip)|choose\s+your\s+(?:location|store)|ubicación\s+de\s+entrega|delivery\s+location|store\s+location|set\s+(?:your\s+)?location)/i;
+
+  const COOKIE_TEXT_RE = /\bcookies?\b/i;
+  const COOKIE_ACTION_TEXT_RE =
+    /(?:accept|aceptar|agree|consent|reject|rechazar|configurar|privacidad|privacy|preferences|preferencias)/i;
+
+  function isObstructivePopupCandidate({
+    tagName = '',
+    role = '',
+    ariaModal = false,
+    id = '',
+    className = '',
+    ariaLabel = '',
+    textSnippet = '',
+    position = '',
+    zIndex = 0,
+    rect = null,
+    viewportW = 0,
+    viewportH = 0,
+    containsMainContent = false,
+  } = {}) {
+    if (containsMainContent) return false;
+    const tag = String(tagName || '').toUpperCase();
+    if (
+      !tag ||
+      tag === 'HTML' ||
+      tag === 'BODY' ||
+      tag === 'MAIN' ||
+      tag === 'ARTICLE' ||
+      tag === 'HEADER' ||
+      tag === 'NAV'
+    ) {
+      return false;
+    }
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+
+    const idStr = String(id || '');
+    if (idStr === '__fullcap_spark_comment_host__') return true;
+
+    const pos = String(position || '').toLowerCase();
+    const isModalRole =
+      String(role || '').toLowerCase() === 'dialog' ||
+      String(role || '').toLowerCase() === 'alertdialog' ||
+      Boolean(ariaModal);
+    const numericZ = Number.isFinite(Number(zIndex)) ? Number(zIndex) : 0;
+
+    if (pos !== 'fixed' && !(pos === 'absolute' && (numericZ >= 50 || isModalRole))) {
+      return false;
+    }
+
+    const coversNearlyWholeScreen =
+      viewportW > 0 &&
+      viewportH > 0 &&
+      rect.width >= viewportW * 0.85 &&
+      rect.height >= viewportH * 0.85;
+
+    const metaStr = `${idStr} ${String(className || '')} ${String(ariaLabel || '')}`;
+    if (OBSTRUCTIVE_ID_RE.test(metaStr)) {
+      return true;
+    }
+
+    const text = String(textSnippet || '').trim();
+    if (coversNearlyWholeScreen && !isModalRole) {
+      return false;
+    }
+
+    if (text && text.length <= 700 && ZIP_LOCATION_TEXT_RE.test(text)) {
+      if (isModalRole || pos === 'fixed' || numericZ >= 50) {
+        return true;
+      }
+    }
+
+    const maxBannerH = viewportH > 0 ? viewportH * 0.55 : 420;
+    if (
+      (pos === 'fixed' || isModalRole) &&
+      rect.height <= maxBannerH &&
+      text &&
+      text.length <= 650 &&
+      COOKIE_TEXT_RE.test(text) &&
+      COOKIE_ACTION_TEXT_RE.test(text)
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
+  function hideObstructivePopups() {
+    const vh = window.innerHeight;
+    const vw = window.innerWidth;
+    const mainEl = document.querySelector('main, [role="main"]');
+    const all = document.querySelectorAll('*');
+
+    for (let i = 0; i < all.length; i++) {
+      const el = all[i];
+      if (state.popupMap.has(el)) continue;
+      if (el === document.documentElement || el === document.body) continue;
+
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+
+      const pos = cs.position;
+      const role = el.getAttribute('role') || '';
+      const ariaModal = el.getAttribute('aria-modal') === 'true';
+      const zIndex = Number.parseInt(cs.zIndex, 10) || 0;
+      const isHost = el.id === '__fullcap_spark_comment_host__';
+
+      if (!isHost && pos !== 'fixed' && !(pos === 'absolute' && (zIndex >= 50 || role === 'dialog' || ariaModal))) {
+        continue;
+      }
+
+      const containsMainContent = Boolean(mainEl && (el === mainEl || el.contains(mainEl)));
+      const rect = el.getBoundingClientRect();
+      const cls = typeof el.className === 'string' ? el.className : (el.getAttribute('class') || '');
+      const textSnippet = String(el.textContent || '').trim().slice(0, 720);
+
+      if (
+        !isObstructivePopupCandidate({
+          tagName: el.tagName,
+          role,
+          ariaModal,
+          id: el.id || '',
+          className: cls,
+          ariaLabel: el.getAttribute('aria-label') || '',
+          textSnippet,
+          position: pos,
+          zIndex,
+          rect,
+          viewportW: vw,
+          viewportH: vh,
+          containsMainContent,
+        })
+      ) {
+        continue;
+      }
+
+      state.popupMap.set(el, {
+        savedDisplay: saveInlineProp(el, 'display'),
+        savedVisibility: saveInlineProp(el, 'visibility'),
+        savedOpacity: saveInlineProp(el, 'opacity'),
+        savedPointerEvents: saveInlineProp(el, 'pointer-events'),
+      });
+      el.setAttribute('data-fullcap-popup-hidden', '1');
+      el.style.setProperty('display', 'none', 'important');
+      el.style.setProperty('visibility', 'hidden', 'important');
+      el.style.setProperty('opacity', '0', 'important');
+      el.style.setProperty('pointer-events', 'none', 'important');
+    }
+  }
+
   function restorePageState() {
     const styleEl = document.getElementById(STYLE_ID);
     if (styleEl) styleEl.remove();
+
+    for (const [el, entry] of state.popupMap.entries()) {
+      if (el.isConnected) {
+        el.removeAttribute('data-fullcap-popup-hidden');
+        restoreInlineProp(el, 'display', entry.savedDisplay);
+        restoreInlineProp(el, 'visibility', entry.savedVisibility);
+        restoreInlineProp(el, 'opacity', entry.savedOpacity);
+        restoreInlineProp(el, 'pointer-events', entry.savedPointerEvents);
+      }
+    }
+    state.popupMap.clear();
 
     for (const [el, entry] of state.fixedMap.entries()) {
       if (el.isConnected) {
@@ -480,6 +646,7 @@
     await nextFrame();
 
     const infoBefore = getScrollMetrics();
+    hideObstructivePopups();
     scanPinnedElements(Boolean(hideSticky), false);
     applyFixedVisibility({
       isFirst: true,
@@ -528,6 +695,7 @@
     }
 
     // Pasada B (barrido final): atrapar barras dinámicas tardías o listeners throttled justo antes de la foto
+    hideObstructivePopups();
     if (hideSticky) {
       scanPinnedElements(true, !isFirst);
       applyFixedVisibility({ isFirst, isLast, remainingBottomPx });

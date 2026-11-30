@@ -54,16 +54,16 @@ export const SPARK_EXTRA_ATTRIBUTE_SUGGESTIONS = Object.freeze([
 
 export const SPARK_QUICK_RULES = Object.freeze([
   {
-    title: 'NEW CV · Criterios de validación (prioridad)',
-    text: 'Availability: YES = Exact disponible · NO = Exact agotado · N/A = sin Exact. Price Point: YES = precio aparece en Exact · NO = no aparece · N/A = sin Exact o solo variante (no usar precio de variante). Brand Check: YES = la marca se encuentra y vende en la competencia (OC) · NO = marca no se encuentra · N/A = solo si hay error en la Ref.',
+    title: 'NEW CV + Blank vs Item Not Available (prioridad)',
+    text: 'Exact Match (disponible O agotado / Out of stock) → Reason Code: Blank (NO usar Item Not Available). Item Not Available → SOLO si NO existe el producto exacto en OC. Availability: YES = Exact disponible · NO = Exact agotado · N/A = sin Exact. Price Point: YES/NO en Exact · N/A sin Exact o solo variante (no usar precio de variante). Brand Check: YES si marca vende en OC · NO si no · N/A solo si error en Ref.',
   },
   {
-    title: 'Operational Guidelines (MUST)',
-    text: '1) Competidores: NO registrarse, crear cuenta ni iniciar sesión. 2) Exact Match: NO usar LLMs para buscar y adjuntar solo 1 screenshot del competidor. 3) Not Sure / Not Found: adjuntar AMBOS screenshots (búsqueda en Google + búsqueda adicional en competidor). 4) Google Lens: solo como último recurso para confirmar Exact Match. 5) Correo Deccan: estrictamente comunicaciones oficiales (no apps ni extensiones de terceros).',
+    title: 'QC · Reasignación vs Rechazo y Texto Exacto (NUEVO)',
+    text: 'Reasignación sin revisar rúbricas: screenshot en español, sin timestamp o con pop-ups/banners (código postal/ZIP, cookies, ubicación, promos); al reasignar, revisar TODOS los atributos y notas de QC. Rechazo directo por QC: error en rúbricas o formato de comentario. Puntos 5–7 (NO seguir 12.2): Exact Match → "Product and its attributes are matching" / N/A; Comp 404 → "Competitor 404 error" / Comp 404; WM 404 → "Walmart 404 error" / WM 404 (texto exacto, SIN comentarios extra).',
   },
   {
-    title: 'QC / Capturas y CV (págs. 13–15 y 23)',
-    text: 'Screenshot en español o sin timestamp (reloj/fecha) → QC reasigna sin revisar. En Exact Match (N/A), Not Found/Unavailable (N/A), Comp 404 y WM 404 usar texto exacto sin comentarios extra. En CV: Exact → link del artículo + solo 1 SS del competidor; Not Found / Unavailable → Comment: Not found · Note: N/A · Site: Google.com + AMBOS SS (Google + competidor · págs. 2 y 10); Not Sure → Google.com + AMBOS SS; Ref error → Google.com + SS del error. Search keyword siempre en inglés (§12.4).',
+    title: 'Operational Guidelines (MUST) y Capturas (pág. 14)',
+    text: '1) Competidores: NO registrarse, crear cuenta ni iniciar sesión. 2) Exact Match: NO usar LLMs para buscar y adjuntar solo 1 screenshot del competidor. 3) Not Found / Not Sure: adjuntar 2 SS de búsqueda en Google + 1 SS adicional del competidor (Site: Google.com, limpiar pop-ups). 4) Google Lens: solo último recurso para confirmar Exact Match. 5) Correo Deccan: solo comunicaciones oficiales. Search keyword siempre en inglés (§12.4).',
   },
   {
     title: 'Tolerancias de tamaño',
@@ -79,7 +79,7 @@ export const SPARK_QUICK_RULES = Object.freeze([
   },
   {
     title: 'Prioridad guía reciente',
-    text: '≥1 atributo distinto = Incorrect; >1 faltante = Not Sure; Unavailable / Not Found = Comment: Not found · Note: N/A (págs. 2 y 10); ignorar dimensiones/peso ensamblados (pág. 6); Color faltante = Not Sure; Exact Match = Note N/A en todos los flujos (págs. 2, 3 y 22); 404 = Comp 404 / WM 404; NO marcar marca exclusiva en el comentario (pág. 4).',
+    text: '≥1 atributo distinto = Incorrect (mantener formato §3: WM:/OC:); >1 faltante o Color faltante = Not Sure; Not Found/Unavailable = formato estándar (Item Not Available / Different Model/Size/Color & Count Available On Competitor) · Note: N/A; ignorar dimensiones/peso ensamblados (pág. 6); Open box vs New = Incorrect (pág. 7); Exact Match = Note N/A en todos los flujos; NO marcar marca exclusiva (pág. 4).',
   },
 ]);
 
@@ -97,8 +97,9 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'normal',
     category: 'Match',
     label: 'Exact Match (Note: N/A)',
-    hint: 'Producto y atributos coinciden · Note: N/A · usar texto exacto sin agregar comentarios',
+    hint: 'Producto y atributos coinciden · texto exacto obligatorio (puntos 5–7 · QC, sin comentarios extra)',
     baseText: 'Product and its attributes are matching',
+    exactWordingOnly: true,
     fixedNote: 'N/A',
     defaultNote: 'N/A',
     supportsAttributes: false,
@@ -129,9 +130,9 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     id: 'normal_not_found',
     workflow: 'normal',
     category: 'Not Found',
-    label: 'Unavailable, not found (Note: N/A)',
-    hint: 'Producto no disponible / no encontrado · Comment: Not found · Note: N/A (pág. 2)',
-    baseText: 'Not found',
+    label: 'Unavailable, not found — Item Not Available (Note: N/A)',
+    hint: 'Producto no disponible / no encontrado · formato estándar pág. 2 · Note: N/A',
+    baseText: 'Item Not Available On Competitor',
     fixedNote: 'N/A',
     defaultNote: 'N/A',
     supportsAttributes: false,
@@ -185,8 +186,9 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'normal',
     category: 'Page Problem',
     label: 'Competitor Page Problem (404)',
-    hint: '404, redirección a inicio o resultados · usar texto exacto sin agregar comentarios',
+    hint: '404, redirección a inicio o resultados · texto exacto obligatorio (punto 6 · sin comentarios extra)',
     baseText: 'Competitor 404 error',
+    exactWordingOnly: true,
     fixedNote: 'Comp 404',
     defaultNote: 'Comp 404',
     supportsAttributes: false,
@@ -196,8 +198,9 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'normal',
     category: 'Page Problem',
     label: 'Reference Page Problem (WM 404)',
-    hint: '404, redirección a inicio o resultados en Walmart · usar texto exacto sin agregar comentarios',
+    hint: '404, redirección a inicio o resultados en Walmart · texto exacto obligatorio (punto 7 · sin comentarios extra)',
     baseText: 'Walmart 404 error',
+    exactWordingOnly: true,
     fixedNote: 'WM 404',
     defaultNote: 'WM 404',
     supportsAttributes: false,
@@ -209,8 +212,9 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'sparkcv',
     category: 'Match',
     label: 'Exact Match (Note: N/A)',
-    hint: 'Producto y atributos coinciden · Note: N/A · usar texto exacto sin agregar comentarios',
+    hint: 'Producto exacto (disponible o Out of stock) · Reason Code: Blank · solo 1 SS · texto exacto obligatorio (punto 5)',
     baseText: 'Product and its attributes are matching',
+    exactWordingOnly: true,
     cvOutcome: 'exact',
     fixedNote: 'N/A',
     defaultNote: 'N/A',
@@ -224,6 +228,7 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     hint: 'Uno o más atributos difieren entre Walmart (WM) y Competidor (OC)',
     baseText: 'Product attributes are different',
     cvOutcome: 'no_exact',
+    cvReasonCode: 'Item Not Available / Variant',
     defaultNote: '',
     supportsAttributes: true,
     defaultAttributes: [{ attr: 'Size', wm: '', oc: '' }],
@@ -236,30 +241,75 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     hint: 'Los productos son artículos distintos',
     baseText: 'Products are Different',
     cvOutcome: 'no_exact',
+    cvReasonCode: 'Item Not Available',
     defaultNote: '',
     supportsAttributes: true,
     defaultAttributes: [],
   },
   {
-    id: 'sparkcv_not_found',
+    id: 'sparkcv_not_available',
     workflow: 'sparkcv',
     category: 'Not Found',
-    label: 'Not Found / Unavailable (Note: N/A)',
-    hint: 'Producto no encontrado · Comment: Not found · Note: N/A · Site: google.com · adjuntar SS Google + SS competidor (págs. 10, 14–15)',
-    baseText: 'Not found',
+    label: 'Not Found — Item Not Available (Note: N/A)',
+    hint: 'Producto exacto no encontrado · Note: N/A · Reason Code: Item Not Available · Site: google.com · 2 SS Google + 1 SS competidor (págs. 10, 14)',
+    baseText: 'Item Not Available On Competitor',
     cvOutcome: 'no_exact',
+    cvReasonCode: 'Item Not Available',
     fixedNote: 'N/A',
     defaultNote: 'N/A',
     supportsAttributes: false,
+  },
+  {
+    id: 'sparkcv_diff_model',
+    workflow: 'sparkcv',
+    category: 'Not Found',
+    label: 'Not Found — Modelo diferente (Note: N/A)',
+    hint: 'Solo otro modelo en OC · Note: N/A · Reason Code: Item Not Available · Site: google.com · 2 SS Google + 1 SS competidor',
+    baseText: 'Different Model Available On Competitor',
+    cvOutcome: 'no_exact',
+    cvReasonCode: 'Item Not Available',
+    fixedNote: 'N/A',
+    defaultNote: 'N/A',
+    supportsAttributes: true,
+    defaultAttributes: [],
+  },
+  {
+    id: 'sparkcv_diff_size',
+    workflow: 'sparkcv',
+    category: 'Not Found',
+    label: 'Not Found — Talla / Tamaño diferente (Note: N/A)',
+    hint: 'Solo otra talla/tamaño en OC · Note: N/A · Reason Code: Variant Available · Site: google.com · 2 SS Google + 1 SS competidor',
+    baseText: 'Different Size Available On Competitor',
+    cvOutcome: 'no_exact',
+    cvReasonCode: 'Variant Available',
+    fixedNote: 'N/A',
+    defaultNote: 'N/A',
+    supportsAttributes: true,
+    defaultAttributes: [],
+  },
+  {
+    id: 'sparkcv_diff_color_count',
+    workflow: 'sparkcv',
+    category: 'Not Found',
+    label: 'Not Found — Color y Count diferentes (Note: N/A)',
+    hint: 'Solo otro color/cantidad en OC · Note: N/A · Reason Code: Variant Available · Site: google.com · 2 SS Google + 1 SS competidor',
+    baseText: 'Different Color & Count Available On Competitor',
+    cvOutcome: 'no_exact',
+    cvReasonCode: 'Variant Available',
+    fixedNote: 'N/A',
+    defaultNote: 'N/A',
+    supportsAttributes: true,
+    defaultAttributes: [],
   },
   {
     id: 'sparkcv_variant_available',
     workflow: 'sparkcv',
     category: 'Variant',
     label: 'Variant Available',
-    hint: 'Existe una variante del producto (talla, color, count u onza)',
+    hint: 'Existe una variante del producto (size, color, flavour, scent, count u ounce)',
     baseText: 'Variant Available',
     cvOutcome: 'no_exact',
+    cvReasonCode: 'Variant Available',
     defaultNote: '',
     supportsAttributes: true,
     defaultAttributes: [],
@@ -269,9 +319,10 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'sparkcv',
     category: 'Not Sure',
     label: 'Not Sure — Info insuficiente (Competidor)',
-    hint: 'La página del competidor no tiene información suficiente para decidir',
+    hint: 'La página del competidor no tiene información suficiente · 2 SS Google + 1 SS competidor',
     baseText: 'Info not sufficient on competitor page',
     cvOutcome: 'no_exact',
+    cvReasonCode: 'N/A',
     defaultNote: '',
     supportsAttributes: true,
     defaultAttributes: [],
@@ -281,9 +332,10 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'sparkcv',
     category: 'Not Sure',
     label: 'Not Sure — Info insuficiente (Walmart)',
-    hint: 'La página de referencia de Walmart no tiene información suficiente',
+    hint: 'La página de referencia de Walmart no tiene información suficiente · 2 SS Google + 1 SS competidor',
     baseText: 'Info not sufficient in reference page',
     cvOutcome: 'no_exact',
+    cvReasonCode: 'N/A',
     defaultNote: '',
     supportsAttributes: true,
     defaultAttributes: [],
@@ -293,9 +345,10 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'sparkcv',
     category: 'Not Sure',
     label: 'Not Sure — Sin descripción (Competidor)',
-    hint: 'El competidor no muestra descripción o imagen comparable',
+    hint: 'El competidor no muestra descripción o imagen comparable · 2 SS Google + 1 SS competidor',
     baseText: 'No Description available on Competitor page',
     cvOutcome: 'no_exact',
+    cvReasonCode: 'N/A',
     defaultNote: '',
     supportsAttributes: true,
     defaultAttributes: [],
@@ -305,9 +358,10 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'sparkcv',
     category: 'Not Sure',
     label: 'Not Sure — Múltiples variantes',
-    hint: 'El competidor lista múltiples variantes sin indicar cuál está vinculada',
+    hint: 'El competidor lista múltiples variantes sin indicar cuál está vinculada · 2 SS Google + 1 SS competidor',
     baseText: 'Multiple product variants info available on competitor',
     cvOutcome: 'no_exact',
+    cvReasonCode: 'N/A',
     defaultNote: '',
     supportsAttributes: true,
     defaultAttributes: [],
@@ -341,9 +395,11 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'sparkcv',
     category: 'Page Problem',
     label: 'Competitor Page Problem (404)',
-    hint: '404, redirección a inicio o resultados · usar texto exacto sin agregar comentarios',
+    hint: '404, redirección a inicio o resultados · texto exacto obligatorio (punto 6 · sin comentarios extra)',
     baseText: 'Competitor 404 error',
+    exactWordingOnly: true,
     cvOutcome: 'no_exact',
+    cvReasonCode: 'Item Not Available',
     fixedNote: 'Comp 404',
     defaultNote: 'Comp 404',
     supportsAttributes: false,
@@ -353,9 +409,11 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'sparkcv',
     category: 'Page Problem',
     label: 'Reference Page Problem (WM 404)',
-    hint: '404 o enlace roto en Walmart · usar texto exacto sin agregar comentarios',
+    hint: '404 o enlace roto en Walmart · texto exacto obligatorio (punto 7 · sin comentarios extra)',
     baseText: 'Walmart 404 error',
+    exactWordingOnly: true,
     cvOutcome: 'ref_error',
+    cvReasonCode: 'N/A',
     fixedNote: 'WM 404',
     defaultNote: 'WM 404',
     supportsAttributes: false,
@@ -367,8 +425,9 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'nem',
     category: 'Match',
     label: 'Exact Match (Note: N/A)',
-    hint: 'Producto y atributos coinciden · Note: N/A · usar texto exacto sin agregar comentarios',
+    hint: 'Producto y atributos coinciden · texto exacto obligatorio (punto 5 · sin comentarios extra)',
     baseText: 'Product and its attributes are matching',
+    exactWordingOnly: true,
     fixedNote: 'N/A',
     defaultNote: 'N/A',
     supportsAttributes: false,
@@ -447,8 +506,9 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'nem',
     category: 'Page Problem',
     label: 'Competitor Page Problem (404)',
-    hint: 'Competidor en 404 / redirección · usar texto exacto sin agregar comentarios',
+    hint: 'Competidor en 404 / redirección · texto exacto obligatorio (punto 6 · sin comentarios extra)',
     baseText: 'Competitor 404 error',
+    exactWordingOnly: true,
     fixedNote: 'Comp 404',
     defaultNote: 'Comp 404',
     supportsAttributes: false,
@@ -458,8 +518,9 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'nem',
     category: 'Page Problem',
     label: 'Reference Page Problem (WM 404)',
-    hint: 'Referencia Walmart en 404 · usar texto exacto sin agregar comentarios',
+    hint: 'Referencia Walmart en 404 · texto exacto obligatorio (punto 7 · sin comentarios extra)',
     baseText: 'Walmart 404 error',
+    exactWordingOnly: true,
     fixedNote: 'WM 404',
     defaultNote: 'WM 404',
     supportsAttributes: false,
@@ -471,8 +532,9 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'cosmo',
     category: 'Match type',
     label: 'Exact Match (Note: N/A)',
-    hint: 'Producto y atributos coinciden · Note: N/A · usar texto exacto sin agregar comentarios (págs. 13 y 22)',
+    hint: 'Exact Match (disponible o Out of stock) · Reason Code: Blank · solo 1 SS · texto exacto obligatorio (punto 5 · sin comentarios extra)',
     baseText: 'Product and its attributes are matching',
+    exactWordingOnly: true,
     cvOutcome: 'exact',
     fixedNote: 'N/A',
     defaultNote: 'N/A',
@@ -486,6 +548,7 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     hint: 'El producto o sus atributos no coinciden con Walmart',
     baseText: 'Product attributes are different',
     cvOutcome: 'no_exact',
+    cvReasonCode: 'Item Not Available / Variant',
     defaultNote: '',
     supportsAttributes: true,
     defaultAttributes: [{ attr: 'Size', wm: '', oc: '' }],
@@ -495,9 +558,10 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'cosmo',
     category: 'Match type',
     label: 'No Match — Solo otra variante',
-    hint: 'No existe el producto idéntico; competidor solo vende otra variante',
+    hint: 'No existe el producto idéntico; competidor solo vende otra variante · Reason Code: Variant Available',
     baseText: 'No match: competitor only sells a different variant',
     cvOutcome: 'no_exact',
+    cvReasonCode: 'Variant Available',
     defaultNote: '',
     supportsAttributes: true,
     defaultAttributes: [{ attr: 'Pack', wm: '', oc: '' }],
@@ -506,10 +570,11 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     id: 'cosmo_not_found',
     workflow: 'cosmo',
     category: 'Match type',
-    label: 'Unavailable / Not Found (Note: N/A)',
-    hint: 'Producto no encontrado en competidor · Comment: Not found · Note: N/A · Site: google.com · adjuntar SS Google + SS competidor',
-    baseText: 'Not found',
+    label: 'Unavailable / Not Found — Item Not Available (Note: N/A)',
+    hint: 'Producto exacto no encontrado en competidor · Note: N/A · Reason Code: Item Not Available · Site: google.com · 2 SS Google + 1 SS competidor',
+    baseText: 'Item Not Available On Competitor',
     cvOutcome: 'no_exact',
+    cvReasonCode: 'Item Not Available',
     fixedNote: 'N/A',
     defaultNote: 'N/A',
     supportsAttributes: false,
@@ -519,9 +584,10 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'cosmo',
     category: 'Match type',
     label: 'Not Sure — Info insuficiente',
-    hint: 'Detalles críticos faltantes o ambiguos en referencia o competidor',
+    hint: 'Detalles críticos faltantes o ambiguos en referencia o competidor · 2 SS Google + 1 SS competidor',
     baseText: 'Info not sufficient on competitor page',
     cvOutcome: 'no_exact',
+    cvReasonCode: 'N/A',
     defaultNote: '',
     supportsAttributes: true,
     defaultAttributes: [],
@@ -531,9 +597,11 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'cosmo',
     category: 'Page Problem',
     label: 'Competitor Page Problem (404)',
-    hint: '404, redirección a inicio o resultados en competidor · usar texto exacto sin comentarios extra',
+    hint: '404, redirección a inicio o resultados en competidor · texto exacto obligatorio (punto 6 · sin comentarios extra)',
     baseText: 'Competitor 404 error',
+    exactWordingOnly: true,
     cvOutcome: 'no_exact',
+    cvReasonCode: 'Item Not Available',
     fixedNote: 'Comp 404',
     defaultNote: 'Comp 404',
     supportsAttributes: false,
@@ -543,9 +611,11 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'cosmo',
     category: 'Page Problem',
     label: 'Reference Page Problem (WM 404)',
-    hint: 'Enlace de Walmart roto, 404 o sin info · Note: WM 404 · usar texto exacto sin comentarios extra',
+    hint: 'Enlace de Walmart roto, 404 o sin info · Note: WM 404 · texto exacto obligatorio (punto 7 · sin comentarios extra)',
     baseText: 'Walmart 404 error',
+    exactWordingOnly: true,
     cvOutcome: 'ref_error',
+    cvReasonCode: 'N/A',
     fixedNote: 'WM 404',
     defaultNote: 'WM 404',
     supportsAttributes: false,
@@ -714,6 +784,11 @@ export function buildSparkComment(options = {}) {
   const template = getTemplateById(templateId) || getTemplateById('normal_exact');
   if (!template) return '';
 
+  // Puntos 5–7 (QC): Exact Match, Comp 404 y WM 404 deben llevar exactamente el texto estándar sin comentarios extra.
+  if (template.exactWordingOnly) {
+    return template.baseText;
+  }
+
   const rows = template.supportsAttributes ? normalizeAttributeRows(attributes) : [];
 
   if (template.searchPrefix) {
@@ -798,30 +873,33 @@ export function getNewCvChecklist({
     let note;
     if (ocOos) {
       note =
-        'Exact Match agotado en OC: Availability = NO; Price Point según si aparece precio; confirmar marca en OC; Seller/Publisher = Brand (tienda oficial) o Seller (tercero). SS: solo 1 captura del competidor.';
+        'Exact Match agotado en OC: Reason Code = Blank (NO usar Item Not Available); Availability = NO; Price Point según si aparece precio; confirmar marca en OC; Seller/Publisher = Brand o Seller. SS: solo 1 captura del competidor (sin pop-ups/banners).';
     } else if (wmOos) {
       note =
-        'Exact Match disponible en OC (WM agotado): Availability = YES; Price Point según si aparece precio; confirmar marca en OC; Seller/Publisher = Brand (tienda oficial) o Seller (tercero). SS: solo 1 captura del competidor.';
+        'Exact Match disponible en OC (WM agotado): Reason Code = Blank (NO usar Item Not Available); Availability = YES; Price Point según si aparece precio; confirmar marca en OC; Seller/Publisher = Brand o Seller. SS: solo 1 captura del competidor (sin pop-ups/banners).';
     } else {
       note =
-        'Exact Match disponible: Availability = YES; Price Point según si aparece precio; confirmar marca en OC; Seller/Publisher = Brand (tienda oficial) o Seller (tercero). SS: solo 1 captura del competidor.';
+        'Exact Match disponible: Reason Code = Blank (NO usar Item Not Available); Availability = YES; Price Point según si aparece precio; confirmar marca en OC; Seller/Publisher = Brand o Seller. SS: solo 1 captura del competidor (sin pop-ups/banners).';
     }
     return {
       availability: ocOos ? 'NO' : 'YES',
       pricePoint: 'YES / NO',
       brandCheck: 'YES',
       sellerPublisher: 'Brand / Seller',
+      reasonCode: 'Blank',
       note,
     };
   }
 
   if (template.cvOutcome === 'no_exact') {
+    const reasonCode = template.cvReasonCode || 'Item Not Available';
     return {
       availability: 'N/A',
       pricePoint: 'N/A',
       brandCheck: 'YES / NO',
       sellerPublisher: 'N/A',
-      note: 'Sin Exact Match (o solo variante): Availability y Price Point = N/A (no validar precio de variante); Brand Check = YES si la marca se vende en OC, NO si no se encuentra. SS: adjuntar búsqueda en Google + búsqueda adicional en competidor (Not Sure / Not Found).',
+      reasonCode,
+      note: `Sin Exact Match (o solo variante): Reason Code = ${reasonCode}; Availability y Price Point = N/A (no validar precio de variante); Brand Check = YES si la marca se vende en OC, NO si no está. SS: 2 capturas de búsqueda en Google + 1 captura adicional en competidor (sin pop-ups/banners).`,
     };
   }
 
@@ -831,6 +909,7 @@ export function getNewCvChecklist({
       pricePoint: 'N/A',
       brandCheck: 'N/A',
       sellerPublisher: 'N/A',
+      reasonCode: 'N/A',
       note: 'Error en la página de referencia (Ref): Availability, Price Point y Brand Check = N/A.',
     };
   }
@@ -891,8 +970,20 @@ export function buildSparkExplanation(options = {}) {
     baseSentence = mismatchList
       ? `Checked ${mismatchList} — competitor listing is a different product from the Walmart item.`
       : 'Checked key attributes — competitor listing is a different product from the Walmart item.';
-  } else if (template.id === 'sparkcv_not_found' || template.id === 'cosmo_not_found') {
+  } else if (template.id === 'sparkcv_not_available' || template.id === 'cosmo_not_found') {
     baseSentence = 'Searched competitor site and Google — exact Walmart product was not found on competitor.';
+  } else if (template.id === 'sparkcv_diff_model') {
+    baseSentence = mismatchList
+      ? `Searched competitor site and Google — exact Walmart product was not found; only a different model is available (${mismatchList}).`
+      : 'Searched competitor site and Google — exact Walmart product was not found; only a different model is available on competitor.';
+  } else if (template.id === 'sparkcv_diff_size') {
+    baseSentence = mismatchList
+      ? `Searched competitor site and Google — exact Walmart product was not found; only a different size is available (${mismatchList}).`
+      : 'Searched competitor site and Google — exact Walmart product was not found; only a different size is available on competitor.';
+  } else if (template.id === 'sparkcv_diff_color_count') {
+    baseSentence = mismatchList
+      ? `Searched competitor site and Google — exact Walmart product was not found; only a different color/count is available (${mismatchList}).`
+      : 'Searched competitor site and Google — exact Walmart product was not found; only a different color/count is available on competitor.';
   } else if (template.id === 'sparkcv_variant_available' || template.id === 'cosmo_no_match_variant') {
     if (mismatchList) {
       baseSentence = `Searched competitor site — exact Walmart product was not found; only a different variant is available: ${mismatchList}.`;
