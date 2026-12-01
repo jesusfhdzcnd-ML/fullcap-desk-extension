@@ -100,6 +100,7 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     hint: 'Producto y atributos coinciden · texto exacto obligatorio (puntos 5–7 · QC, sin comentarios extra)',
     baseText: 'Product and its attributes are matching',
     exactWordingOnly: true,
+    allowOutOfStock: true,
     fixedNote: 'N/A',
     defaultNote: 'N/A',
     supportsAttributes: false,
@@ -215,6 +216,7 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     hint: 'Producto exacto (disponible o Out of stock) · Reason Code: Blank · solo 1 SS · texto exacto obligatorio (punto 5)',
     baseText: 'Product and its attributes are matching',
     exactWordingOnly: true,
+    allowOutOfStock: true,
     cvOutcome: 'exact',
     fixedNote: 'N/A',
     defaultNote: 'N/A',
@@ -428,6 +430,7 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     hint: 'Producto y atributos coinciden · texto exacto obligatorio (punto 5 · sin comentarios extra)',
     baseText: 'Product and its attributes are matching',
     exactWordingOnly: true,
+    allowOutOfStock: true,
     fixedNote: 'N/A',
     defaultNote: 'N/A',
     supportsAttributes: false,
@@ -535,6 +538,7 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     hint: 'Exact Match (disponible o Out of stock) · Reason Code: Blank · solo 1 SS · texto exacto obligatorio (punto 5 · sin comentarios extra)',
     baseText: 'Product and its attributes are matching',
     exactWordingOnly: true,
+    allowOutOfStock: true,
     cvOutcome: 'exact',
     fixedNote: 'N/A',
     defaultNote: 'N/A',
@@ -784,8 +788,12 @@ export function buildSparkComment(options = {}) {
   const template = getTemplateById(templateId) || getTemplateById('normal_exact');
   if (!template) return '';
 
-  // Puntos 5–7 (QC): Exact Match, Comp 404 y WM 404 deben llevar exactamente el texto estándar sin comentarios extra.
+  // Puntos 5–7 (QC): Exact Match, Comp 404 y WM 404 no admiten texto extra; en Exact Match se permite indicar Out of stock (WM/OC).
   if (template.exactWordingOnly) {
+    if (template.allowOutOfStock) {
+      const baseWithOos = formatStandaloneOos(template.baseText, wmOos, ocOos);
+      return appendCommentSuffixes(baseWithOos, legacyOos, '', false);
+    }
     return template.baseText;
   }
 

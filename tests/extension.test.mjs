@@ -2838,14 +2838,14 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
     'WM: Volume is 2 ml, Color is Blackest Black.\nOC: Volume is 1.2 ml, Color is Blue.\nProduct attributes are different.',
   );
 
-  // Puntos 5-7: Exact Match nunca debe recibir texto adicional ni sufijo OOS en el comentario
+  // Puntos 5-7: Exact Match bloquea texto adicional pero permite Out of stock (WM/OC)
   assert.equal(
     buildSparkComment({
       templateId: 'normal_exact',
       outOfStock: true,
       extraDetail: 'Out of stock. Exclusive brand',
     }),
-    'Product and its attributes are matching',
+    'Product and its attributes are matching. Out of stock',
   );
 
   // Out of stock por lado (WM, OC o ambos) con atributos y sin atributos
@@ -2890,11 +2890,10 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
     }),
     'WM: Size is M, Out of stock.\nOC: Size is XL, Out of stock.\nProduct attributes are different.',
   );
-  // Puntos 5-7 (QC): Exact Match, Comp 404 y WM 404 mantienen texto exacto aunque se marque OOS o extraDetail
+  // Puntos 5-7 (QC): Exact Match permite Out of stock (WM/OC) pero ignora extraDetail; 404 mantiene texto exacto sin OOS ni extraDetail
   assert.equal(
     buildSparkComment({
       templateId: 'normal_exact',
-      outOfStockWm: true,
       extraDetail: 'No agregar esto',
     }),
     'Product and its attributes are matching',
@@ -2902,9 +2901,17 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
   assert.equal(
     buildSparkComment({
       templateId: 'normal_exact',
+      outOfStockWm: true,
+      extraDetail: 'No agregar esto',
+    }),
+    'Product and its attributes are matching (WM: Out of stock)',
+  );
+  assert.equal(
+    buildSparkComment({
+      templateId: 'normal_exact',
       outOfStockOc: true,
     }),
-    'Product and its attributes are matching',
+    'Product and its attributes are matching (OC: Out of stock)',
   );
   assert.equal(
     buildSparkComment({
@@ -2913,7 +2920,7 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
       outOfStockOc: true,
       extraDetail: 'Extra prohibido',
     }),
-    'Product and its attributes are matching',
+    'Product and its attributes are matching (WM: Out of stock, OC: Out of stock)',
   );
   assert.equal(
     buildSparkComment({
