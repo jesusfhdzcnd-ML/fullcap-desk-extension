@@ -3654,3 +3654,65 @@ test('traductor usa sl=es cuando sourceLang está disponible, reintenta textos e
   assert.ok(trHelperSrc.includes('for (let i = 0; i < failedChunk.length; i += 50)'), 'Debe reintentar lotes fallidos en sub-lotes de 50');
   assert.ok(swSrc.includes('preDetectedLang'), 'translateTab debe enviar sourceLang pre-detectado');
 });
+
+test('plantillas Not Found estándar y dinámicas funcionan en Cosmo, Normal y SparkCV con Note N/A y paridad en comment-helper.js', () => {
+  for (const [id, expected] of [
+    ['cosmo_diff_model', 'Different Model Available On Competitor'],
+    ['cosmo_diff_size', 'Different Size Available On Competitor'],
+    ['cosmo_diff_color_count', 'Different Color & Count Available On Competitor'],
+    ['normal_diff_model', 'Different Model Available On Competitor'],
+    ['normal_diff_size', 'Different Size Available On Competitor'],
+    ['normal_diff_color_count', 'Different Color & Count Available On Competitor'],
+  ]) {
+    assert.equal(buildSparkComment({ templateId: id }), expected);
+    assert.equal(buildSparkNote({ templateId: id }), 'N/A');
+  }
+
+  for (const customId of ['cosmo_diff_custom', 'normal_diff_custom', 'sparkcv_diff_custom']) {
+    assert.equal(
+      buildSparkComment({
+        templateId: customId,
+        attributes: [
+          { attr: 'Color', wm: '', oc: '' },
+          { attr: 'Pack', wm: '', oc: '' },
+        ],
+      }),
+      'Different Color & Pack Available On Competitor',
+    );
+    assert.equal(
+      buildSparkComment({
+        templateId: customId,
+        attributes: [{ attr: 'Pack', wm: '1-pack', oc: '2-pack' }],
+      }),
+      'Different Pack Available On Competitor (WM: Pack is 1-pack, OC: Pack is 2-pack)',
+    );
+    assert.equal(buildSparkNote({ templateId: customId, attributes: [{ attr: 'Pack', wm: '1', oc: '2' }] }), 'N/A');
+  }
+
+  assert.match(buildSparkExplanation({ templateId: 'cosmo_diff_model' }), /only a different model is available/i);
+  assert.match(buildSparkExplanation({ templateId: 'cosmo_diff_size' }), /only a different size is available/i);
+  assert.match(buildSparkExplanation({ templateId: 'cosmo_diff_color_count' }), /only a different color\/count is available/i);
+  assert.match(
+    buildSparkExplanation({
+      templateId: 'cosmo_diff_custom',
+      attributes: [{ attr: 'Flavor', wm: '', oc: '' }],
+    }),
+    /only a different Flavor is available/i,
+  );
+
+  const helperSrc = fs.readFileSync(path.join(ROOT, 'content', 'comment-helper.js'), 'utf8');
+  for (const id of [
+    'normal_diff_model',
+    'normal_diff_size',
+    'normal_diff_color_count',
+    'normal_diff_custom',
+    'sparkcv_diff_custom',
+    'cosmo_diff_model',
+    'cosmo_diff_size',
+    'cosmo_diff_color_count',
+    'cosmo_diff_custom',
+  ]) {
+    assert.ok(helperSrc.includes(id), `content/comment-helper.js debe incluir ${id}`);
+  }
+  assert.ok(helperSrc.includes('notFoundDiffTemplate'));
+});

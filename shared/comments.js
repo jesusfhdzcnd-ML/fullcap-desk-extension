@@ -139,6 +139,55 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     supportsAttributes: false,
   },
   {
+    id: 'normal_diff_model',
+    workflow: 'normal',
+    category: 'Not Found',
+    label: 'Not Found — Modelo diferente (Note: N/A)',
+    hint: 'Solo otro modelo en OC · formato estándar pág. 2 · Note: N/A',
+    baseText: 'Different Model Available On Competitor',
+    fixedNote: 'N/A',
+    defaultNote: 'N/A',
+    supportsAttributes: true,
+    defaultAttributes: [],
+  },
+  {
+    id: 'normal_diff_size',
+    workflow: 'normal',
+    category: 'Not Found',
+    label: 'Not Found — Talla / Tamaño diferente (Note: N/A)',
+    hint: 'Solo otra talla/tamaño en OC · formato estándar pág. 2 · Note: N/A',
+    baseText: 'Different Size Available On Competitor',
+    fixedNote: 'N/A',
+    defaultNote: 'N/A',
+    supportsAttributes: true,
+    defaultAttributes: [],
+  },
+  {
+    id: 'normal_diff_color_count',
+    workflow: 'normal',
+    category: 'Not Found',
+    label: 'Not Found — Color y Count diferentes (Note: N/A)',
+    hint: 'Solo otro color/cantidad en OC · formato estándar pág. 2 · Note: N/A',
+    baseText: 'Different Color & Count Available On Competitor',
+    fixedNote: 'N/A',
+    defaultNote: 'N/A',
+    supportsAttributes: true,
+    defaultAttributes: [],
+  },
+  {
+    id: 'normal_diff_custom',
+    workflow: 'normal',
+    category: 'Not Found',
+    label: 'Not Found — Otro atributo diferente (Note: N/A)',
+    hint: 'Constructor dinámico: "Different [Atributo(s)] Available On Competitor" · Note: N/A',
+    baseText: 'Different Attribute Available On Competitor',
+    notFoundDiffTemplate: true,
+    fixedNote: 'N/A',
+    defaultNote: 'N/A',
+    supportsAttributes: true,
+    defaultAttributes: [{ attr: 'Color', wm: '', oc: '' }],
+  },
+  {
     id: 'normal_ns_comp',
     workflow: 'normal',
     category: 'Not Sure',
@@ -302,6 +351,21 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     defaultNote: 'N/A',
     supportsAttributes: true,
     defaultAttributes: [],
+  },
+  {
+    id: 'sparkcv_diff_custom',
+    workflow: 'sparkcv',
+    category: 'Not Found',
+    label: 'Not Found — Otro atributo diferente (Note: N/A)',
+    hint: 'Constructor dinámico: "Different [Atributo(s)] Available On Competitor" · Note: N/A',
+    baseText: 'Different Attribute Available On Competitor',
+    notFoundDiffTemplate: true,
+    cvOutcome: 'no_exact',
+    cvReasonCode: 'Item Not Available / Variant',
+    fixedNote: 'N/A',
+    defaultNote: 'N/A',
+    supportsAttributes: true,
+    defaultAttributes: [{ attr: 'Color', wm: '', oc: '' }],
   },
   {
     id: 'sparkcv_variant_available',
@@ -575,13 +639,70 @@ export const SPARK_COMMENT_TEMPLATES = Object.freeze([
     workflow: 'cosmo',
     category: 'Match type',
     label: 'Unavailable / Not Found — Item Not Available (Note: N/A)',
-    hint: 'Producto exacto no encontrado en competidor · Note: N/A · Reason Code: Item Not Available · Site: google.com · 2 SS Google + 1 SS competidor',
+    hint: 'Producto exacto no encontrado en competidor · Note: N/A · Reason Code: Item Not Available · Site: google.com',
     baseText: 'Item Not Available On Competitor',
     cvOutcome: 'no_exact',
     cvReasonCode: 'Item Not Available',
     fixedNote: 'N/A',
     defaultNote: 'N/A',
     supportsAttributes: false,
+  },
+  {
+    id: 'cosmo_diff_model',
+    workflow: 'cosmo',
+    category: 'Not Found',
+    label: 'Not Found — Modelo diferente (Note: N/A)',
+    hint: 'Solo otro modelo en OC · Note: N/A · Reason Code: Item Not Available',
+    baseText: 'Different Model Available On Competitor',
+    cvOutcome: 'no_exact',
+    cvReasonCode: 'Item Not Available',
+    fixedNote: 'N/A',
+    defaultNote: 'N/A',
+    supportsAttributes: true,
+    defaultAttributes: [],
+  },
+  {
+    id: 'cosmo_diff_size',
+    workflow: 'cosmo',
+    category: 'Not Found',
+    label: 'Not Found — Talla / Tamaño diferente (Note: N/A)',
+    hint: 'Solo otra talla/tamaño en OC · Note: N/A · Reason Code: Variant Available',
+    baseText: 'Different Size Available On Competitor',
+    cvOutcome: 'no_exact',
+    cvReasonCode: 'Variant Available',
+    fixedNote: 'N/A',
+    defaultNote: 'N/A',
+    supportsAttributes: true,
+    defaultAttributes: [],
+  },
+  {
+    id: 'cosmo_diff_color_count',
+    workflow: 'cosmo',
+    category: 'Not Found',
+    label: 'Not Found — Color y Count diferentes (Note: N/A)',
+    hint: 'Solo otro color/cantidad en OC · Note: N/A · Reason Code: Variant Available',
+    baseText: 'Different Color & Count Available On Competitor',
+    cvOutcome: 'no_exact',
+    cvReasonCode: 'Variant Available',
+    fixedNote: 'N/A',
+    defaultNote: 'N/A',
+    supportsAttributes: true,
+    defaultAttributes: [],
+  },
+  {
+    id: 'cosmo_diff_custom',
+    workflow: 'cosmo',
+    category: 'Not Found',
+    label: 'Not Found — Otro atributo diferente (Note: N/A)',
+    hint: 'Constructor dinámico: "Different [Atributo(s)] Available On Competitor" · Note: N/A',
+    baseText: 'Different Attribute Available On Competitor',
+    notFoundDiffTemplate: true,
+    cvOutcome: 'no_exact',
+    cvReasonCode: 'Item Not Available / Variant',
+    fixedNote: 'N/A',
+    defaultNote: 'N/A',
+    supportsAttributes: true,
+    defaultAttributes: [{ attr: 'Color', wm: '', oc: '' }],
   },
   {
     id: 'cosmo_not_sure',
@@ -828,19 +949,35 @@ export function buildSparkComment(options = {}) {
     return appendCommentSuffixes(base, legacyOos, extraDetail, false);
   }
 
+  let resolvedBase = template.baseText;
+  if (template.notFoundDiffTemplate) {
+    const seenAttr = new Set();
+    const attrNames = [];
+    for (const r of rows) {
+      if (!r.attr) continue;
+      const key = r.attr.toLowerCase();
+      if (seenAttr.has(key)) continue;
+      seenAttr.add(key);
+      attrNames.push(r.attr);
+    }
+    if (attrNames.length > 0) {
+      resolvedBase = `Different ${attrNames.join(' & ')} Available On Competitor`;
+    }
+  }
+
   const comparableRows = rows.filter((r) => r.wm || r.oc);
   if (!comparableRows.length) {
     if ((wmOos || ocOos) && style === 'multi' && template.supportsAttributes) {
-      const baseTextWithPeriod = template.baseText.endsWith('.')
-        ? template.baseText
-        : `${template.baseText}.`;
+      const baseTextWithPeriod = resolvedBase.endsWith('.')
+        ? resolvedBase
+        : `${resolvedBase}.`;
       const lines = [];
       if (wmOos) lines.push('WM: Out of stock.');
       if (ocOos) lines.push('OC: Out of stock.');
       lines.push(baseTextWithPeriod);
       return appendCommentSuffixes(lines.join('\n'), false, extraDetail, true);
     }
-    const baseWithOos = formatStandaloneOos(template.baseText, wmOos, ocOos);
+    const baseWithOos = formatStandaloneOos(resolvedBase, wmOos, ocOos);
     return appendCommentSuffixes(baseWithOos, legacyOos, extraDetail, false);
   }
 
@@ -850,14 +987,14 @@ export function buildSparkComment(options = {}) {
   if (ocOos) ocPairs.push('Out of stock');
 
   if (style === 'multi') {
-    const baseTextWithPeriod = template.baseText.endsWith('.')
-      ? template.baseText
-      : `${template.baseText}.`;
+    const baseTextWithPeriod = resolvedBase.endsWith('.')
+      ? resolvedBase
+      : `${resolvedBase}.`;
     const body = `WM: ${wmPairs.join(', ')}.\nOC: ${ocPairs.join(', ')}.\n${baseTextWithPeriod}`;
     return appendCommentSuffixes(body, legacyOos, extraDetail, true);
   }
 
-  const body = `${template.baseText} (WM: ${wmPairs.join(' | ')}, OC: ${ocPairs.join(' | ')})`;
+  const body = `${resolvedBase} (WM: ${wmPairs.join(' | ')}, OC: ${ocPairs.join(' | ')})`;
   return appendCommentSuffixes(body, legacyOos, extraDetail, false);
 }
 
@@ -980,18 +1117,23 @@ export function buildSparkExplanation(options = {}) {
       : 'Checked key attributes — competitor listing is a different product from the Walmart item.';
   } else if (template.id === 'sparkcv_not_available' || template.id === 'cosmo_not_found') {
     baseSentence = 'Searched competitor site and Google — exact Walmart product was not found on competitor.';
-  } else if (template.id === 'sparkcv_diff_model') {
+  } else if (template.id === 'sparkcv_diff_model' || template.id === 'cosmo_diff_model') {
     baseSentence = mismatchList
       ? `Searched competitor site and Google — exact Walmart product was not found; only a different model is available (${mismatchList}).`
       : 'Searched competitor site and Google — exact Walmart product was not found; only a different model is available on competitor.';
-  } else if (template.id === 'sparkcv_diff_size') {
+  } else if (template.id === 'sparkcv_diff_size' || template.id === 'cosmo_diff_size') {
     baseSentence = mismatchList
       ? `Searched competitor site and Google — exact Walmart product was not found; only a different size is available (${mismatchList}).`
       : 'Searched competitor site and Google — exact Walmart product was not found; only a different size is available on competitor.';
-  } else if (template.id === 'sparkcv_diff_color_count') {
+  } else if (template.id === 'sparkcv_diff_color_count' || template.id === 'cosmo_diff_color_count') {
     baseSentence = mismatchList
       ? `Searched competitor site and Google — exact Walmart product was not found; only a different color/count is available (${mismatchList}).`
       : 'Searched competitor site and Google — exact Walmart product was not found; only a different color/count is available on competitor.';
+  } else if (template.id === 'sparkcv_diff_custom' || template.id === 'cosmo_diff_custom') {
+    const attrLabel = namedOnly.join(' & ') || rows.map((r) => r.attr).filter(Boolean).join(' & ') || 'attribute';
+    baseSentence = mismatchList
+      ? `Searched competitor site and Google — exact Walmart product was not found; only a different ${attrLabel} is available (${mismatchList}).`
+      : `Searched competitor site and Google — exact Walmart product was not found; only a different ${attrLabel} is available on competitor.`;
   } else if (template.id === 'sparkcv_variant_available' || template.id === 'cosmo_no_match_variant') {
     if (mismatchList) {
       baseSentence = `Searched competitor site — exact Walmart product was not found; only a different variant is available: ${mismatchList}.`;
