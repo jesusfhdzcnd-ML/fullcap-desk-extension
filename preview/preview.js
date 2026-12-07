@@ -11,6 +11,7 @@ import { CAPTURE_MODES, DEFAULTS, LIMITS } from '../shared/constants.js';
 import { getCapture } from '../shared/db.js';
 import {
   computeCompositeLayout,
+  computeTileContentBounds,
   computeTileDrawRect,
   estimateViewportRect,
   findViewportInScreen,
@@ -143,16 +144,24 @@ async function stitchTilesToPageCanvas(tiles, pageInfo) {
   const vp0Canvas = createCanvas(firstBitmap.width, firstBitmap.height);
   vp0Canvas.getContext('2d').drawImage(firstBitmap, 0, 0);
 
+  const bounds = computeTileContentBounds({
+    bitmapWidth: firstBitmap.width,
+    bitmapHeight: firstBitmap.height,
+    viewportWidth: pageInfo?.viewportWidth || firstBitmap.width,
+    viewportHeight: pageInfo?.viewportHeight || firstBitmap.height,
+    scrollbarCssWidth: pageInfo?.scrollbarCssWidth || 0,
+    scrollbarCssHeight: pageInfo?.scrollbarCssHeight || 0,
+  });
+  const {
+    tileScaleX,
+    tileScaleY,
+    scrollbarPx,
+    contentWidthPx: contentW,
+    contentHeightPx: contentTileH,
+    contentViewportHeightCss: contentVpH,
+  } = bounds;
   const vpW = pageInfo?.viewportWidth || firstBitmap.width;
   const vpH = pageInfo?.viewportHeight || firstBitmap.height;
-  const tileScaleX = firstBitmap.width / Math.max(1, vpW);
-  const tileScaleY = firstBitmap.height / Math.max(1, vpH);
-
-  const scrollbarPx = Math.min(
-    firstBitmap.width - 1,
-    Math.max(0, Math.round((pageInfo?.scrollbarCssWidth || 0) * tileScaleX)),
-  );
-  const contentW = Math.max(1, firstBitmap.width - scrollbarPx);
 
   let pageCanvas = null;
   let preScale = 1;
@@ -160,9 +169,11 @@ async function stitchTilesToPageCanvas(tiles, pageInfo) {
   if (pageInfo?.isContainerScroll) {
     const cTopPx = Math.max(0, Math.round((pageInfo.containerTopCss || 0) * tileScaleY));
     const cHeightCss = Math.max(1, pageInfo.containerClientHeightCss || pageInfo.scrollViewportHeight || vpH);
-    const cHeightPx = Math.max(1, Math.min(firstBitmap.height - cTopPx, Math.round(cHeightCss * tileScaleY)));
-    const cBottomPx = Math.min(firstBitmap.height, cTopPx + cHeightPx);
-    const footerH = Math.max(0, firstBitmap.height - cBottomPx);
+    const cHeightPx = Math.max(1, Math.min(contentTileH - cTopPx, Math.round(cHeightCss * tileScaleY)));
+    const cBottomPx = Math.min(contentTileH, cTopPx + cHeightPx);
+    const cHScrollPx = Math.max(0, Math.round((pageInfo.containerHScrollbarCss || 0) * tileScaleY));
+    const footerStartPx = Math.min(contentTileH, cBottomPx + cHScrollPx);
+    const footerH = Math.max(0, contentTileH - footerStartPx);
 
     const hasSideMargins =
       (pageInfo.containerLeftCss || 0) > 2 ||
@@ -253,7 +264,7 @@ async function stitchTilesToPageCanvas(tiles, pageInfo) {
       pCtx.drawImage(
         lastBitmap,
         0,
-        cBottomPx,
+        footerStartPx,
         lastBitmap.width,
         footerH,
         0,
@@ -267,14 +278,14 @@ async function stitchTilesToPageCanvas(tiles, pageInfo) {
   } else {
     const drawPlans = [];
     let prevCovered = 0;
-    let totalRawH = firstBitmap.height;
+    let totalRawH = contentTileH;
 
     for (let i = 0; i < tiles.length; i++) {
       const plan = computeTileDrawRect({
         actualY: tiles[i].actualY,
         prevCoveredBottom: prevCovered,
-        viewportHeight: vpH,
-        tilePixelHeight: firstBitmap.height,
+        viewportHeight: contentVpH,
+        tilePixelHeight: contentTileH,
         tileScaleY,
       });
       drawPlans.push(plan);
@@ -314,7 +325,7 @@ async function stitchTilesToPageCanvas(tiles, pageInfo) {
         contentW,
         0,
         scrollbarPx,
-        firstBitmap.height,
+        contentTileH,
         contentW,
         totalRawH,
         tileScaleY,

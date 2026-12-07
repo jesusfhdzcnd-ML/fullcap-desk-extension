@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   computeCompositeLayout,
+  computeTileContentBounds,
   computeTileDrawRect,
   estimateViewportRect,
   findDisplayForWindow,
@@ -3715,4 +3716,104 @@ test('plantillas Not Found estándar y dinámicas funcionan en Cosmo, Normal y S
     assert.ok(helperSrc.includes(id), `content/comment-helper.js debe incluir ${id}`);
   }
   assert.ok(helperSrc.includes('notFoundDiffTemplate'));
+});
+
+test('computeTileContentBounds excluye scrollbar horizontal y vertical en DPR 1x, 1.25x y 2x sin invadir el cosido', () => {
+  // Sin scrollbars
+  const none = computeTileContentBounds({
+    bitmapWidth: 1280,
+    bitmapHeight: 800,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    scrollbarCssWidth: 0,
+    scrollbarCssHeight: 0,
+  });
+  assert.equal(none.scrollbarPx, 0);
+  assert.equal(none.hScrollbarPx, 0);
+  assert.equal(none.contentWidthPx, 1280);
+  assert.equal(none.contentHeightPx, 800);
+  assert.equal(none.contentViewportHeightCss, 800);
+
+  // Solo vertical (17px) a 1x
+  const vOnly = computeTileContentBounds({
+    bitmapWidth: 1280,
+    bitmapHeight: 800,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    scrollbarCssWidth: 17,
+    scrollbarCssHeight: 0,
+  });
+  assert.equal(vOnly.scrollbarPx, 17);
+  assert.equal(vOnly.hScrollbarPx, 0);
+  assert.equal(vOnly.contentWidthPx, 1263);
+  assert.equal(vOnly.contentHeightPx, 800);
+
+  // Solo horizontal (17px) a 1.25x DPR
+  const hOnly = computeTileContentBounds({
+    bitmapWidth: 1600,
+    bitmapHeight: 1000,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    scrollbarCssWidth: 0,
+    scrollbarCssHeight: 17,
+  });
+  assert.equal(hOnly.scrollbarPx, 0);
+  assert.equal(hOnly.hScrollbarPx, 21);
+  assert.equal(hOnly.contentHeightPx, 979);
+  assert.equal(hOnly.contentViewportHeightCss, 783);
+
+  // Ambas scrollbars (17px vertical y 17px horizontal) a 2x DPR
+  const both2x = computeTileContentBounds({
+    bitmapWidth: 2560,
+    bitmapHeight: 1600,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    scrollbarCssWidth: 17,
+    scrollbarCssHeight: 17,
+  });
+  assert.equal(both2x.scrollbarPx, 34);
+  assert.equal(both2x.hScrollbarPx, 34);
+  assert.equal(both2x.contentWidthPx, 2526);
+  assert.equal(both2x.contentHeightPx, 1566);
+  assert.equal(both2x.contentViewportWidthCss, 1263);
+  assert.equal(both2x.contentViewportHeightCss, 783);
+
+  // Simulación multi-tile con scrollbar horizontal residual de 17px (DPR 1x):
+  // Cada paso de scroll usa contentViewportHeightCss (783) y ningún tile dibuja más allá de contentHeightPx (783).
+  const b = computeTileContentBounds({
+    bitmapWidth: 1280,
+    bitmapHeight: 800,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    scrollbarCssWidth: 17,
+    scrollbarCssHeight: 17,
+  });
+  const tiles = [{ actualY: 0 }, { actualY: 783 }, { actualY: 1200 }];
+  let prevCovered = 0;
+  let totalRawH = b.contentHeightPx;
+  for (const t of tiles) {
+    const plan = computeTileDrawRect({
+      actualY: t.actualY,
+      prevCoveredBottom: prevCovered,
+      viewportHeight: b.contentViewportHeightCss,
+      tilePixelHeight: b.contentHeightPx,
+      tileScaleY: b.tileScaleY,
+    });
+    assert.ok(
+      plan.srcY + plan.srcH <= b.contentHeightPx,
+      `Tile at ${t.actualY} excede contentHeightPx (${plan.srcY + plan.srcH} > ${b.contentHeightPx})`,
+    );
+    prevCovered = plan.newCoveredBottom;
+    totalRawH = Math.max(totalRawH, plan.dstY + plan.srcH);
+  }
+  assert.equal(totalRawH, 1200 + 783);
+
+  // Verificación estática de supresión y limpieza en capture-helper.js y preview.js
+  const capHelperSrc = fs.readFileSync(path.join(ROOT, 'content', 'capture-helper.js'), 'utf8');
+  const previewSrc = fs.readFileSync(path.join(ROOT, 'preview', 'preview.js'), 'utf8');
+  assert.ok(capHelperSrc.includes('html, body { overflow-x: clip !important; }'));
+  assert.ok(capHelperSrc.includes('scrollbarCssHeight'));
+  assert.ok(capHelperSrc.includes('savedDocOverflowX'));
+  assert.ok(capHelperSrc.includes('savedBodyOverflowX'));
+  assert.ok(previewSrc.includes('computeTileContentBounds'));
 });

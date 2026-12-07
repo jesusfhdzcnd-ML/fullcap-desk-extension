@@ -17,6 +17,11 @@
     scrollContainer: null,
     isContainerScroll: false,
     originalScrollY: null,
+    originalScrollX: null,
+    savedDocOverflowX: null,
+    savedBodyOverflowX: null,
+    containerSavedOverflowX: null,
+    containerOriginalScrollLeft: null,
     fixedMap: new Map(),
     stickyMap: new Map(),
     popupMap: new Map(),
@@ -114,6 +119,10 @@
   function getScrollMetrics() {
     const container = state.scrollContainer || findDominantScrollContainer();
     const docEl = document.scrollingElement || document.documentElement;
+    const docClientW = document.documentElement?.clientWidth || window.innerWidth;
+    const docClientH = document.documentElement?.clientHeight || window.innerHeight;
+    const scrollbarCssWidth = Math.max(0, window.innerWidth - docClientW);
+    const scrollbarCssHeight = Math.max(0, window.innerHeight - docClientH);
 
     const metrics = {
       screenX: window.screenX,
@@ -129,6 +138,7 @@
       const rect = container.getBoundingClientRect();
       const cs = getComputedStyle(container);
       const borderTop = parseFloat(cs.borderTopWidth) || 0;
+      const borderBottom = parseFloat(cs.borderBottomWidth) || 0;
       const borderLeft = parseFloat(cs.borderLeftWidth) || 0;
       const borderRight = parseFloat(cs.borderRightWidth) || 0;
       const containerTopCss = Math.max(0, rect.top + borderTop);
@@ -139,13 +149,19 @@
         0,
         rect.width - borderLeft - borderRight - containerClientWidthCss,
       );
+      const containerHScrollbarCss = Math.max(
+        0,
+        rect.height - borderTop - borderBottom - containerClientHeightCss,
+      );
 
       return {
         isContainerScroll: true,
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
-        clientWidth: document.documentElement.clientWidth,
-        scrollbarCssWidth: Math.max(0, window.innerWidth - document.documentElement.clientWidth),
+        clientWidth: docClientW,
+        clientHeight: docClientH,
+        scrollbarCssWidth,
+        scrollbarCssHeight,
         scrollViewportHeight: containerClientHeightCss,
         scrollTotalHeight: Math.max(container.scrollHeight, containerClientHeightCss),
         maxScrollY: Math.max(0, container.scrollHeight - containerClientHeightCss),
@@ -156,6 +172,7 @@
         containerClientWidthCss,
         containerClientHeightCss,
         containerScrollbarCss,
+        containerHScrollbarCss,
         metrics,
       };
     }
@@ -164,18 +181,20 @@
       docEl ? docEl.scrollHeight : 0,
       document.documentElement ? document.documentElement.scrollHeight : 0,
       document.body ? document.body.scrollHeight : 0,
-      window.innerHeight,
+      docClientH,
     );
 
     return {
       isContainerScroll: false,
       viewportWidth: window.innerWidth,
       viewportHeight: window.innerHeight,
-      clientWidth: document.documentElement.clientWidth,
-      scrollbarCssWidth: Math.max(0, window.innerWidth - document.documentElement.clientWidth),
-      scrollViewportHeight: window.innerHeight,
+      clientWidth: docClientW,
+      clientHeight: docClientH,
+      scrollbarCssWidth,
+      scrollbarCssHeight,
+      scrollViewportHeight: docClientH,
       scrollTotalHeight: totalH,
-      maxScrollY: Math.max(0, totalH - window.innerHeight),
+      maxScrollY: Math.max(0, totalH - docClientH),
       currentScrollY: window.scrollY || (docEl ? docEl.scrollTop : 0) || 0,
       metrics,
     };
@@ -581,10 +600,38 @@
     state.fixedMap.clear();
     state.stickyMap.clear();
 
+    if (state.savedDocOverflowX && document.documentElement) {
+      restoreInlineProp(document.documentElement, 'overflow-x', state.savedDocOverflowX);
+    }
+    state.savedDocOverflowX = null;
+
+    if (state.savedBodyOverflowX && document.body) {
+      restoreInlineProp(document.body, 'overflow-x', state.savedBodyOverflowX);
+    }
+    state.savedBodyOverflowX = null;
+
+    if (state.scrollContainer && state.containerSavedOverflowX) {
+      restoreInlineProp(state.scrollContainer, 'overflow-x', state.containerSavedOverflowX);
+      if (state.scrollContainer.isConnected && typeof state.containerOriginalScrollLeft === 'number') {
+        state.scrollContainer.scrollLeft = state.containerOriginalScrollLeft;
+      }
+    }
+    state.containerSavedOverflowX = null;
+    state.containerOriginalScrollLeft = null;
+
     if (typeof state.originalScrollY === 'number') {
-      setPageScrollY(state.originalScrollY);
+      if (!state.isContainerScroll) {
+        window.scrollTo({
+          left: typeof state.originalScrollX === 'number' ? state.originalScrollX : 0,
+          top: state.originalScrollY,
+          behavior: 'instant',
+        });
+      } else {
+        setPageScrollY(state.originalScrollY);
+      }
     }
     state.originalScrollY = null;
+    state.originalScrollX = null;
     state.scrollContainer = null;
     state.isContainerScroll = false;
   }
@@ -628,11 +675,33 @@
     state.scrollContainer = container;
     state.isContainerScroll = Boolean(container);
     state.originalScrollY = getCurrentScrollY();
+    state.originalScrollX = window.scrollX || 0;
+
+    const preClipTotalH = Math.max(
+      document.documentElement ? document.documentElement.scrollHeight : 0,
+      document.body ? document.body.scrollHeight : 0,
+    );
+
+    if (document.documentElement) {
+      state.savedDocOverflowX = saveInlineProp(document.documentElement, 'overflow-x');
+      document.documentElement.style.setProperty('overflow-x', 'clip', 'important');
+    }
+    if (document.body) {
+      state.savedBodyOverflowX = saveInlineProp(document.body, 'overflow-x');
+      document.body.style.setProperty('overflow-x', 'clip', 'important');
+    }
+    if (state.isContainerScroll && container) {
+      state.containerSavedOverflowX = saveInlineProp(container, 'overflow-x');
+      state.containerOriginalScrollLeft = container.scrollLeft || 0;
+      container.style.setProperty('overflow-x', 'clip', 'important');
+      container.scrollLeft = 0;
+    }
 
     if (!document.getElementById(STYLE_ID)) {
       const style = document.createElement('style');
       style.id = STYLE_ID;
       style.textContent = [
+        'html, body { overflow-x: clip !important; }',
         'html, body, * { scroll-behavior: auto !important; overflow-anchor: none !important; }',
         '[data-fullcap-hidden="1"], [data-fullcap-hidden="1"] * { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }',
         '[data-fullcap-unsticky="1"] { position: relative !important; top: auto !important; right: auto !important; bottom: auto !important; left: auto !important; }',
@@ -645,13 +714,38 @@
     await nextFrame();
     await nextFrame();
 
+    const residualHScroll =
+      window.innerHeight - (document.documentElement?.clientHeight || window.innerHeight);
+    if (residualHScroll > 0 && document.documentElement) {
+      document.documentElement.style.setProperty('overflow-x', 'hidden', 'important');
+      await nextFrame();
+      const postH = Math.max(
+        document.documentElement.scrollHeight || 0,
+        document.body ? document.body.scrollHeight : 0,
+      );
+      if (preClipTotalH > window.innerHeight + 20 && postH <= window.innerHeight + 5) {
+        document.documentElement.style.setProperty('overflow-x', 'clip', 'important');
+        await nextFrame();
+      }
+    }
+
+    if (state.isContainerScroll && container) {
+      const csContainer = getComputedStyle(container);
+      const cBorderTop = parseFloat(csContainer.borderTopWidth) || 0;
+      const cBorderBottom = parseFloat(csContainer.borderBottomWidth) || 0;
+      if (container.getBoundingClientRect().height - cBorderTop - cBorderBottom - container.clientHeight > 2) {
+        container.style.setProperty('overflow-x', 'hidden', 'important');
+        await nextFrame();
+      }
+    }
+
     const infoBefore = getScrollMetrics();
     hideObstructivePopups();
     scanPinnedElements(Boolean(hideSticky), false);
     applyFixedVisibility({
       isFirst: true,
       isLast: infoBefore.maxScrollY <= 2,
-      remainingBottomPx: window.innerHeight,
+      remainingBottomPx: infoBefore.scrollViewportHeight || window.innerHeight,
     });
     await nextFrame();
     if (getCurrentScrollY() > 2) {

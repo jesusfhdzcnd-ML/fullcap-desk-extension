@@ -737,3 +737,45 @@ export function computeCompositeLayout({
     wasDownscaled: outputScale < 1,
   };
 }
+
+/**
+ * Calcula las dimensiones útiles de cada tile excluyendo barras de desplazamiento vertical y horizontal.
+ */
+export function computeTileContentBounds({
+  bitmapWidth,
+  bitmapHeight,
+  viewportWidth,
+  viewportHeight,
+  scrollbarCssWidth = 0,
+  scrollbarCssHeight = 0,
+}) {
+  const safeBmpW = Math.max(1, Math.round(bitmapWidth || 1));
+  const safeBmpH = Math.max(1, Math.round(bitmapHeight || 1));
+  const safeVpW = Math.max(1, viewportWidth || safeBmpW);
+  const safeVpH = Math.max(1, viewportHeight || safeBmpH);
+  const tileScaleX = safeBmpW / safeVpW;
+  const tileScaleY = safeBmpH / safeVpH;
+
+  const safeCssW = Math.max(0, Number(scrollbarCssWidth) || 0);
+  const safeCssH = Math.max(0, Number(scrollbarCssHeight) || 0);
+
+  const scrollbarPx = Math.min(
+    safeBmpW - 1,
+    Math.max(0, Math.round(safeCssW * tileScaleX)),
+  );
+  const hScrollbarPx = Math.min(
+    safeBmpH - 1,
+    Math.max(0, Math.round(safeCssH * tileScaleY)),
+  );
+
+  return {
+    tileScaleX,
+    tileScaleY,
+    scrollbarPx,
+    hScrollbarPx,
+    contentWidthPx: Math.max(1, safeBmpW - scrollbarPx),
+    contentHeightPx: Math.max(1, safeBmpH - hScrollbarPx),
+    contentViewportWidthCss: Math.max(1, safeVpW - safeCssW),
+    contentViewportHeightCss: Math.max(1, safeVpH - safeCssH),
+  };
+}
