@@ -2763,17 +2763,20 @@ test('catálogo Spark incluye los 4 flujos y las 19 palabras clave oficiales de 
   assert.ok(SPARK_EXTRA_ATTRIBUTE_SUGGESTIONS.includes('Mint mark'));
   assert.ok(SPARK_EXTRA_ATTRIBUTE_SUGGESTIONS.includes('UPC'));
   assert.equal(SPARK_QUICK_RULES.length, 7);
-  assert.equal(SPARK_QUICK_RULES[0].title, 'NEW CV + Blank vs Item Not Available (prioridad)');
-  assert.ok(SPARK_QUICK_RULES.some((r) => r.title === 'Operational Guidelines (MUST) y Capturas (pág. 14)'));
+  assert.equal(SPARK_QUICK_RULES[0].title, 'NEW CV + Availability, Price Point y Brand Check (págs. 10–13)');
+  assert.ok(SPARK_QUICK_RULES.some((r) => r.title === 'Capturas (§12.7 · pág. 14), Google Lens y Reglas Operativas'));
   assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('Google Lens')));
+  assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('Solo Pantalla Visible')));
   assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('Deccan')));
-  assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('solo 1 screenshot')));
-  assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('2 SS de búsqueda en Google + 1 SS adicional')));
+  assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('al menos 1 SS clara del competidor')));
+  assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('1 SS de búsqueda en Google + 1 SS adicional')));
   assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('Reason Code: Blank')));
-  assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('Search keyword siempre en inglés')));
+  assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('español o inglés')));
+  assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('Generic brands')));
+  assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('Compr error 403')));
   assert.ok(
-    SPARK_QUICK_RULES.some((r) => r.text.includes('Color faltante = Not Sure')),
-    'Debe preservar prioridad de V3 para color faltante',
+    SPARK_QUICK_RULES.some((r) => r.text.includes('Color faltante')),
+    'Debe preservar prioridad de color faltante',
   );
   assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('Reconditioned')));
   assert.ok(SPARK_QUICK_RULES.some((r) => r.text.includes('timestamp')));
@@ -2842,17 +2845,17 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
     'WM: Volume is 2 ml, Color is Blackest Black.\nOC: Volume is 1.2 ml, Color is Blue.\nProduct attributes are different.',
   );
 
-  // Puntos 5-7: Exact Match bloquea texto adicional pero permite Out of stock (WM/OC)
+  // Págs. 3–4: En Exact Match, Out of stock NO va en Comment ni en Note (va en Availability/Explanation)
   assert.equal(
     buildSparkComment({
       templateId: 'normal_exact',
       outOfStock: true,
       extraDetail: 'Out of stock. Exclusive brand',
     }),
-    'Product and its attributes are matching. Out of stock',
+    'Product and its attributes are matching',
   );
 
-  // Out of stock por lado (WM, OC o ambos) con atributos y sin atributos
+  // Out of stock por lado (WM, OC o ambos) con atributos en Incorrect Match sí conserva Out of stock en atributos
   assert.equal(
     buildSparkComment({
       templateId: 'normal_diff_attrs',
@@ -2894,7 +2897,7 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
     }),
     'WM: Size is M, Out of stock.\nOC: Size is XL, Out of stock.\nProduct attributes are different.',
   );
-  // Puntos 5-7 (QC): Exact Match permite Out of stock (WM/OC) pero ignora extraDetail; 404 mantiene texto exacto sin OOS ni extraDetail
+  // Págs. 3–4 (QC): Exact Match, 404 y 403 mantienen texto exacto sin OOS ni extraDetail en Comment/Note
   assert.equal(
     buildSparkComment({
       templateId: 'normal_exact',
@@ -2908,14 +2911,14 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
       outOfStockWm: true,
       extraDetail: 'No agregar esto',
     }),
-    'Product and its attributes are matching (WM: Out of stock)',
+    'Product and its attributes are matching',
   );
   assert.equal(
     buildSparkComment({
       templateId: 'normal_exact',
       outOfStockOc: true,
     }),
-    'Product and its attributes are matching (OC: Out of stock)',
+    'Product and its attributes are matching',
   );
   assert.equal(
     buildSparkComment({
@@ -2924,7 +2927,7 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
       outOfStockOc: true,
       extraDetail: 'Extra prohibido',
     }),
-    'Product and its attributes are matching (WM: Out of stock, OC: Out of stock)',
+    'Product and its attributes are matching',
   );
   assert.equal(
     buildSparkComment({
@@ -2963,18 +2966,32 @@ test('buildSparkComment y buildSparkNote generan formato estándar 1 línea, mul
     buildSparkComment({ templateId: 'sparkcv_search_title' }),
     'Based on Title',
   );
-  assert.equal(buildSparkComment({ templateId: 'normal_not_found' }), 'Item Not Available On Competitor');
+  assert.equal(buildSparkComment({ templateId: 'normal_not_found' }), 'Not found. Item Not Available On Competitor');
   assert.equal(buildSparkNote({ templateId: 'normal_not_found' }), 'N/A');
-  assert.equal(buildSparkComment({ templateId: 'sparkcv_not_available' }), 'Item Not Available On Competitor');
+  assert.equal(buildSparkComment({ templateId: 'normal_not_found_only' }), 'Not found');
+  assert.equal(buildSparkNote({ templateId: 'normal_not_found_only' }), 'N/A');
+  assert.equal(buildSparkComment({ templateId: 'normal_comp_403', outOfStockOc: true }), 'Compr error 403');
+  assert.equal(buildSparkNote({ templateId: 'normal_comp_403' }), 'N/A');
+  assert.equal(buildSparkComment({ templateId: 'sparkcv_not_available' }), 'Not found. Item Not Available On Competitor');
   assert.equal(buildSparkNote({ templateId: 'sparkcv_not_available' }), 'N/A');
+  assert.equal(buildSparkComment({ templateId: 'sparkcv_not_found_only' }), 'Not found');
+  assert.equal(buildSparkNote({ templateId: 'sparkcv_not_found_only' }), 'N/A');
+  assert.equal(buildSparkComment({ templateId: 'sparkcv_comp_403' }), 'Compr error 403');
+  assert.equal(buildSparkNote({ templateId: 'sparkcv_comp_403' }), 'N/A');
+  assert.equal(buildSparkComment({ templateId: 'nem_comp_403' }), 'Compr error 403');
+  assert.equal(buildSparkNote({ templateId: 'nem_comp_403' }), 'N/A');
   assert.equal(buildSparkComment({ templateId: 'sparkcv_diff_model' }), 'Different Model Available On Competitor');
   assert.equal(buildSparkNote({ templateId: 'sparkcv_diff_model' }), 'N/A');
   assert.equal(buildSparkComment({ templateId: 'sparkcv_diff_size' }), 'Different Size Available On Competitor');
   assert.equal(buildSparkNote({ templateId: 'sparkcv_diff_size' }), 'N/A');
   assert.equal(buildSparkComment({ templateId: 'sparkcv_diff_color_count' }), 'Different Color & Count Available On Competitor');
   assert.equal(buildSparkNote({ templateId: 'sparkcv_diff_color_count' }), 'N/A');
-  assert.equal(buildSparkComment({ templateId: 'cosmo_not_found' }), 'Item Not Available On Competitor');
+  assert.equal(buildSparkComment({ templateId: 'cosmo_not_found' }), 'Not found. Item Not Available On Competitor');
   assert.equal(buildSparkNote({ templateId: 'cosmo_not_found' }), 'N/A');
+  assert.equal(buildSparkComment({ templateId: 'cosmo_not_found_only' }), 'Not found');
+  assert.equal(buildSparkNote({ templateId: 'cosmo_not_found_only' }), 'N/A');
+  assert.equal(buildSparkComment({ templateId: 'cosmo_comp_403' }), 'Compr error 403');
+  assert.equal(buildSparkNote({ templateId: 'cosmo_comp_403' }), 'N/A');
 
   assert.equal(
     buildSparkComment({
@@ -3038,27 +3055,26 @@ test('content/comment-helper.js está aislado en Shadow DOM, es IIFE válido y c
   assert.ok(helperSrc.includes('fc-explanation-wrap'));
   assert.ok(helperSrc.includes('fc-explanation-preview'));
   assert.ok(helperSrc.includes('fc-paste-explanation'));
-  assert.ok(helperSrc.includes('NEW CV + Blank vs Item Not Available'));
+  assert.ok(helperSrc.includes('NEW CV + Availability, Price Point y Brand Check'));
   assert.ok(helperSrc.includes('no validar precio de variante'));
-  assert.ok(helperSrc.includes('no usar precio de variante'));
-  assert.ok(helperSrc.includes('Restored Premium'));
+  assert.ok(helperSrc.includes('N/A sin Exact o solo variante'));
   assert.ok(helperSrc.includes('Reconditioned'));
   assert.ok(helperSrc.includes('timestamp'));
   assert.ok(helperSrc.includes('Google.com'));
-  assert.ok(helperSrc.includes('N/A en Exact Match'));
-  assert.ok(helperSrc.includes('≤ 2.5 in'));
   assert.ok(helperSrc.includes('Seller/Publisher'));
   assert.ok(helperSrc.includes('fc-opt-oos-wm'));
   assert.ok(helperSrc.includes('fc-opt-oos-oc'));
-  assert.ok(helperSrc.includes('Operational Guidelines (MUST)'));
+  assert.ok(helperSrc.includes('Capturas (§12.7 · pág. 14), Google Lens y Reglas Operativas'));
   assert.ok(helperSrc.includes('Google Lens'));
+  assert.ok(helperSrc.includes('Solo Pantalla Visible'));
   assert.ok(helperSrc.includes('Deccan'));
-  assert.ok(helperSrc.includes('2 SS de búsqueda en Google + 1 SS adicional'));
+  assert.ok(helperSrc.includes('1 SS de búsqueda en Google + 1 SS adicional'));
   assert.ok(helperSrc.includes('Reason Code: Blank'));
-  assert.ok(helperSrc.includes('pop-ups/banners'));
-  assert.ok(helperSrc.includes('en inglés · §12.4'));
-  assert.ok(helperSrc.includes('ensamblados'));
-  assert.ok(helperSrc.includes('Item Not Available On Competitor'));
+  assert.ok(helperSrc.includes('español o inglés · §12.4.8'));
+  assert.ok(helperSrc.includes('assembled dimensions'));
+  assert.ok(helperSrc.includes('Generic brands'));
+  assert.ok(helperSrc.includes('Compr error 403'));
+  assert.ok(helperSrc.includes('Not found. Item Not Available On Competitor'));
   assert.ok(helperSrc.includes('Different Model Available On Competitor'));
   assert.ok(!helperSrc.includes('client exclusive brand'));
   assert.ok(helperSrc.includes('.body > * { flex-shrink: 0; }'));
@@ -3093,10 +3109,11 @@ test('getNewCvChecklist refleja los criterios NEW CV para Availability, Price Po
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStock: false })?.reasonCode, 'Blank');
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStock: true })?.reasonCode, 'Blank');
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStock: false })?.sellerPublisher, 'Brand / Seller');
-  assert.ok(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStock: false })?.note.includes('solo 1 captura'));
-  assert.ok(getNewCvChecklist({ templateId: 'sparkcv_variant_available' })?.note.includes('2 capturas de búsqueda en Google + 1 captura adicional'));
-  assert.ok(getNewCvChecklist({ templateId: 'sparkcv_not_available' })?.note.includes('2 capturas de búsqueda en Google + 1 captura adicional'));
+  assert.ok(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStock: false })?.note.includes('al menos 1 captura clara'));
+  assert.ok(getNewCvChecklist({ templateId: 'sparkcv_variant_available' })?.note.includes('1 captura de búsqueda en Google + 1 captura adicional'));
+  assert.ok(getNewCvChecklist({ templateId: 'sparkcv_not_available' })?.note.includes('1 captura de búsqueda en Google + 1 captura adicional'));
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_not_available' })?.reasonCode, 'Item Not Available');
+  assert.equal(getNewCvChecklist({ templateId: 'sparkcv_not_found_only' })?.reasonCode, 'Item Not Available');
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_diff_model' })?.reasonCode, 'Item Not Available');
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_diff_size' })?.reasonCode, 'Variant Available');
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_diff_color_count' })?.reasonCode, 'Variant Available');
@@ -3109,7 +3126,7 @@ test('getNewCvChecklist refleja los criterios NEW CV para Availability, Price Po
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStockWm: false, outOfStockOc: true })?.availability, 'NO');
   assert.equal(getNewCvChecklist({ templateId: 'sparkcv_exact', outOfStockWm: true, outOfStockOc: true })?.availability, 'NO');
 
-  for (const noExactId of ['sparkcv_not_available', 'sparkcv_diff_model', 'sparkcv_diff_size', 'sparkcv_diff_color_count', 'sparkcv_variant_available', 'cosmo_not_found', 'cosmo_no_match_variant', 'cosmo_comp_404']) {
+  for (const noExactId of ['sparkcv_not_available', 'sparkcv_not_found_only', 'sparkcv_diff_model', 'sparkcv_diff_size', 'sparkcv_diff_color_count', 'sparkcv_variant_available', 'cosmo_not_found', 'cosmo_not_found_only', 'cosmo_no_match_variant']) {
     const info = getNewCvChecklist({ templateId: noExactId });
     assert.equal(info?.availability, 'N/A');
     assert.equal(info?.pricePoint, 'N/A');
@@ -3117,12 +3134,13 @@ test('getNewCvChecklist refleja los criterios NEW CV para Availability, Price Po
     assert.equal(info?.sellerPublisher, 'N/A');
   }
 
-  for (const refErrId of ['cosmo_ref_404', 'sparkcv_wm_404']) {
-    const info = getNewCvChecklist({ templateId: refErrId });
+  for (const errId of ['cosmo_ref_404', 'sparkcv_wm_404', 'cosmo_comp_404', 'cosmo_comp_403', 'sparkcv_comp_404', 'sparkcv_comp_403']) {
+    const info = getNewCvChecklist({ templateId: errId });
     assert.equal(info?.availability, 'N/A');
     assert.equal(info?.pricePoint, 'N/A');
     assert.equal(info?.brandCheck, 'N/A');
     assert.equal(info?.sellerPublisher, 'N/A');
+    assert.equal(info?.reasonCode, 'N/A');
   }
 
   assert.equal(buildSparkComment({ templateId: 'cosmo_comp_404' }), 'Competitor 404 error');
@@ -3203,6 +3221,7 @@ test('buildSparkExplanation genera Explanation / supporting comments automático
   );
   assert.ok(buildSparkExplanation({ templateId: 'sparkcv_ns_comp' }).includes('insufficient to confirm a match'));
   assert.ok(buildSparkExplanation({ templateId: 'sparkcv_comp_404' }).includes('404 error'));
+  assert.ok(buildSparkExplanation({ templateId: 'sparkcv_comp_403' }).includes('403 error'));
   assert.ok(buildSparkExplanation({ templateId: 'sparkcv_wm_404' }).includes('Walmart reference page returned a 404'));
   assert.equal(
     buildSparkExplanation({ templateId: 'cosmo_exact' }),
@@ -3212,6 +3231,11 @@ test('buildSparkExplanation genera Explanation / supporting comments automático
     buildSparkExplanation({ templateId: 'cosmo_not_found' }),
     'Searched competitor site and Google — exact Walmart product was not found on competitor.',
   );
+  assert.equal(
+    buildSparkExplanation({ templateId: 'cosmo_not_found_only' }),
+    'Searched competitor site and Google — exact Walmart product was not found anywhere on competitor.',
+  );
+  assert.ok(buildSparkExplanation({ templateId: 'cosmo_comp_403' }).includes('403 error'));
   assert.equal(
     buildSparkExplanation({
       templateId: 'cosmo_no_match',

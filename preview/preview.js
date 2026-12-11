@@ -1149,7 +1149,7 @@ async function init() {
       (appState.lastLayout.rightMargin?.width || 0) >= 180)
   ) {
     addBanner(
-      'Panel lateral detectado (p. ej. Google Lens): se conservó completo a escala 1:1 sin estiramiento. Chrome no permite a las extensiones desplazar el panel lateral interno, pero si abres ambas páginas en Vista dividida (2 pestañas), FullCap Desk desplaza y captura ambos lados completos.',
+      'Panel lateral detectado (p. ej. Google Lens): se conservó completo a escala 1:1 sin estiramiento. Guía Spark §12.7: con Google Lens no tomes captura larga, usa "Solo Pantalla Visible" con fecha y hora (o abre ambos lados en Vista dividida de 2 pestañas).',
       'info',
     );
   }
