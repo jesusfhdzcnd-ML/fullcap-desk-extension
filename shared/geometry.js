@@ -1013,3 +1013,195 @@ export function computeSplitCompositeLayout({
     wasDownscaled: outputScale < 1,
   };
 }
+
+/**
+ * Detecta la cabecera fija, barra inferior fija y desplazamiento vertical (deltaY) entre dos tramos
+ * consecutivos de un panel lateral desplazado semimanualmente (p. ej. Google Lens Side Panel).
+ */
+export function detectSidePanelScrollDelta(prevRgba, currRgba, width, height) {
+  const safeW = Math.max(0, Math.floor(width || 0));
+  const safeH = Math.max(0, Math.floor(height || 0));
+  if (!prevRgba || !currRgba || safeW < 8 || safeH < 64) {
+    return { status: 'identical', staticTopH: 0, staticBotH: 0, deltaY: 0, srcStartY: safeH, newSliceH: 0, mad: 0 };
+  }
+
+  const xStart = safeW > 24 ? 4 : 0;
+  const xEnd = safeW > 60 ? safeW - 22 : safeW;
+  const colStep = Math.max(1, Math.min(2, Math.floor((xEnd - xStart) / 32) || 1));
+
+  const rowMad = (yA, yB) => {
+    let diffSum = 0;
+    let count = 0;
+    const offA = yA * safeW;
+    const offB = yB * safeW;
+    for (let x = xStart; x < xEnd; x += colStep) {
+      const ia = (offA + x) * 4;
+      const ib = (offB + x) * 4;
+      diffSum +=
+        Math.abs(prevRgba[ia] - currRgba[ib]) +
+        Math.abs(prevRgba[ia + 1] - currRgba[ib + 1]) +
+        Math.abs(prevRgba[ia + 2] - currRgba[ib + 2]);
+      count += 3;
+    }
+    return count > 0 ? diffSum / count : 0;
+  };
+
+  // Fase 1: detectar barra superior fija y barra inferior fija
+  const maxTop = Math.floor(safeH * 0.35);
+  const maxBot = Math.floor(safeH * 0.25);
+
+  let staticTopH = 0;
+  while (staticTopH < maxTop && rowMad(staticTopH, staticTopH) <= 3.0) {
+    staticTopH++;
+  }
+
+  let staticBotH = 0;
+  while (staticBotH < maxBot && rowMad(safeH - 1 - staticBotH, safeH - 1 - staticBotH) <= 3.0) {
+    staticBotH++;
+  }
+
+  const scrollEndY = safeH - staticBotH;
+  const scrollH = scrollEndY - staticTopH;
+  if (scrollH < 48) {
+    return {
+      status: 'identical',
+      staticTopH,
+      staticBotH,
+      deltaY: 0,
+      srcStartY: scrollEndY,
+      newSliceH: 0,
+      mad: 0,
+    };
+  }
+
+  // Comprobar si la región desplazable prácticamente no cambió
+  let sameMadSum = 0;
+  const sampleRows = 16;
+  for (let i = 0; i < sampleRows; i++) {
+    const sy = Math.min(scrollEndY - 1, staticTopH + Math.floor((i * (scrollH - 1)) / Math.max(1, sampleRows - 1)));
+    sameMadSum += rowMad(sy, sy);
+  }
+  const sameAvgMad = sameMadSum / sampleRows;
+  if (sameAvgMad <= 2.5) {
+    return {
+      status: 'identical',
+      staticTopH,
+      staticBotH,
+      deltaY: 0,
+      srcStartY: scrollEndY,
+      newSliceH: 0,
+      mad: sameAvgMad,
+    };
+  }
+
+  // Fase 2: elegir banda con mayor gradiente en la mitad inferior de la región desplazable de prevRgba
+  const bandH = clamp(Math.floor(scrollH * 0.22), 28, Math.min(110, Math.max(28, scrollH - 10)));
+  const anchorMinY = staticTopH + Math.floor(scrollH * 0.35);
+  const anchorMaxY = scrollEndY - bandH;
+
+  let prevAnchorY = Math.max(staticTopH, anchorMinY);
+  let bestEnergy = -1;
+
+  for (let y = anchorMinY; y <= anchorMaxY; y += 4) {
+    let energy = 0;
+    for (let dy = 0; dy < bandH - 2; dy += 3) {
+      const rOff = (y + dy) * safeW;
+      const nOff = (y + dy + 2) * safeW;
+      for (let x = xStart; x < xEnd - 2; x += 3) {
+        const i0 = (rOff + x) * 4;
+        const ir = i0 + 8;
+        const id = (nOff + x) * 4;
+        energy +=
+          Math.abs(prevRgba[i0] - prevRgba[ir]) +
+          Math.abs(prevRgba[i0 + 1] - prevRgba[ir + 1]) +
+          Math.abs(prevRgba[i0 + 2] - prevRgba[ir + 2]) +
+          Math.abs(prevRgba[i0] - prevRgba[id]) +
+          Math.abs(prevRgba[i0 + 1] - prevRgba[id + 1]) +
+          Math.abs(prevRgba[i0 + 2] - prevRgba[id + 2]);
+      }
+    }
+    if (energy > bestEnergy) {
+      bestEnergy = energy;
+      prevAnchorY = y;
+    }
+  }
+
+  const maxCurrY = prevAnchorY - 4;
+  if (maxCurrY < staticTopH) {
+    return {
+      status: 'no_overlap',
+      staticTopH,
+      staticBotH,
+      deltaY: scrollH,
+      srcStartY: staticTopH,
+      newSliceH: scrollH,
+      mad: 255,
+    };
+  }
+
+  const bandMad = (currY, rowStep, cStep) => {
+    let diffSum = 0;
+    let count = 0;
+    for (let dy = 0; dy < bandH; dy += rowStep) {
+      const offA = (prevAnchorY + dy) * safeW;
+      const offB = (currY + dy) * safeW;
+      for (let x = xStart; x < xEnd; x += cStep) {
+        const ia = (offA + x) * 4;
+        const ib = (offB + x) * 4;
+        diffSum +=
+          Math.abs(prevRgba[ia] - currRgba[ib]) +
+          Math.abs(prevRgba[ia + 1] - currRgba[ib + 1]) +
+          Math.abs(prevRgba[ia + 2] - currRgba[ib + 2]);
+        count += 3;
+      }
+    }
+    return count > 0 ? diffSum / count : 255;
+  };
+
+  let bestCoarseY = staticTopH;
+  let bestCoarseMad = Infinity;
+  for (let cy = staticTopH; cy <= maxCurrY; cy += 2) {
+    const m = bandMad(cy, 2, 2);
+    if (m < bestCoarseMad) {
+      bestCoarseMad = m;
+      bestCoarseY = cy;
+    }
+  }
+
+  const fineMin = Math.max(staticTopH, bestCoarseY - 3);
+  const fineMax = Math.min(maxCurrY, bestCoarseY + 3);
+  let bestY = bestCoarseY;
+  let bestMAD = Infinity;
+  for (let cy = fineMin; cy <= fineMax; cy++) {
+    const m = bandMad(cy, 1, colStep);
+    if (m < bestMAD) {
+      bestMAD = m;
+      bestY = cy;
+    }
+  }
+
+  if (bestMAD <= 18) {
+    const deltaY = clamp(prevAnchorY - bestY, 1, scrollH);
+    const srcStartY = clamp(scrollEndY - deltaY, staticTopH, scrollEndY);
+    const newSliceH = Math.max(0, scrollEndY - srcStartY);
+    return {
+      status: 'matched',
+      staticTopH,
+      staticBotH,
+      deltaY,
+      srcStartY,
+      newSliceH,
+      mad: Math.round(bestMAD * 100) / 100,
+    };
+  }
+
+  return {
+    status: 'no_overlap',
+    staticTopH,
+    staticBotH,
+    deltaY: scrollH,
+    srcStartY: staticTopH,
+    newSliceH: scrollH,
+    mad: Math.round(bestMAD * 100) / 100,
+  };
+}

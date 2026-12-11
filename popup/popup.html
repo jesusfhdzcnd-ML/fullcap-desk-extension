@@ -41,6 +41,29 @@
           Solo Pantalla Visible
         </button>
       </div>
+
+      <button
+        id="btnSemiManualSide"
+        class="btn-secondary btn-semi-manual"
+        type="button"
+        title="Opcional: desplaza manualmente un panel lateral (como Google Lens) por tramos mientras la página principal se captura completa"
+      >
+        <span>Panel lateral (semimanual)</span>
+        <kbd id="semiManualShortcutBadge" class="kbd kbd-inline">Alt+Shift+L</kbd>
+      </button>
+
+      <div id="semiManualActiveBox" class="semi-manual-active hidden">
+        <div class="semi-manual-top">
+          <span>Sesión semimanual activa</span>
+          <span id="semiManualCountBadge" class="status-pill active">Tramo 1</span>
+        </div>
+        <div class="semi-manual-btns">
+          <button id="btnSemiManualSnap" class="btn-secondary btn-compact" type="button">+ Tramo</button>
+          <button id="btnSemiManualFinish" class="btn-expand btn-compact" type="button">✓ Finalizar</button>
+          <button id="btnSemiManualCancel" class="btn-secondary btn-compact" type="button">✕</button>
+        </div>
+      </div>
+
       <label class="setting-toggle">
         <span>Descargar captura automáticamente al terminar</span>
         <input id="optAutoDownloadCapture" type="checkbox">

@@ -12,6 +12,7 @@
   window.__FULLCAP_HELPER_INSTALLED__ = true;
 
   const STYLE_ID = '__fullcap_no_smooth__';
+  const SEMI_HUD_ID = '__fullcap_semimanual_hud__';
 
   const state = {
     scrollContainer: null,
@@ -25,6 +26,16 @@
     fixedMap: new Map(),
     stickyMap: new Map(),
     popupMap: new Map(),
+    semiManual: {
+      stream: null,
+      trackEndedHandler: null,
+      hudHost: null,
+      hudStatusEl: null,
+      hudCountEl: null,
+      hudHintEl: null,
+      shortcutLabel: 'Alt+Shift+L',
+      frameCount: 0,
+    },
   };
 
   function sleep(ms) {
@@ -452,7 +463,7 @@
     if (!rect || rect.width <= 0 || rect.height <= 0) return false;
 
     const idStr = String(id || '');
-    if (idStr === '__fullcap_spark_comment_host__') return true;
+    if (idStr === '__fullcap_spark_comment_host__' || idStr === SEMI_HUD_ID) return true;
 
     const pos = String(position || '').toLowerCase();
     const isModalRole =
@@ -630,6 +641,7 @@
         setPageScrollY(state.originalScrollY);
       }
     }
+    destroySemiManualSession();
     state.originalScrollY = null;
     state.originalScrollX = null;
     state.scrollContainer = null;
@@ -840,15 +852,317 @@
     }
   }
 
+  async function grabCanvasFromDesktopStream(stream) {
+    const [videoTrack] = stream.getVideoTracks();
+    if (!videoTrack) {
+      throw new Error('No se obtuvo pista de vídeo de la pantalla');
+    }
+
+    let canvas = null;
+    if (typeof ImageCapture === 'function') {
+      const imageCapture = new ImageCapture(videoTrack);
+      for (let grabTry = 0; grabTry < 2 && !canvas; grabTry++) {
+        if (grabTry > 0) await sleep(100);
+        try {
+          const bitmap = await grabFrameWithTimeout(imageCapture, 1500);
+          if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
+            canvas = document.createElement('canvas');
+            canvas.width = bitmap.width;
+            canvas.height = bitmap.height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(bitmap, 0, 0);
+            bitmap.close();
+          } else if (bitmap) {
+            bitmap.close();
+          }
+        } catch {
+          canvas = null;
+        }
+      }
+    }
+
+    if (!canvas) {
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.srcObject = stream;
+      try {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Tiempo agotado esperando vídeo de pantalla')), 4500);
+          const onReady = async () => {
+            try {
+              await video.play();
+              clearTimeout(timer);
+              resolve();
+            } catch (e) {
+              clearTimeout(timer);
+              reject(e);
+            }
+          };
+          if (video.readyState >= 2) {
+            onReady();
+          } else {
+            video.addEventListener('loadeddata', onReady, { once: true });
+          }
+        });
+        if (typeof video.requestVideoFrameCallback === 'function') {
+          await Promise.race([
+            new Promise((resolve) => video.requestVideoFrameCallback(() => resolve())),
+            sleep(300),
+          ]);
+        } else {
+          await nextFrame();
+          await nextFrame();
+        }
+        if (video.videoWidth <= 0 || video.videoHeight <= 0) {
+          throw new Error('El vídeo de pantalla devolvió dimensiones 0x0');
+        }
+        canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext('2d').drawImage(video, 0, 0);
+      } finally {
+        video.srcObject = null;
+      }
+    }
+
+    return canvas;
+  }
+
+  function encodeCanvasToDataUrl(canvas) {
+    let dataUrl = canvas.toDataURL('image/png');
+    if (dataUrl.length > 20_000_000) {
+      dataUrl = canvas.toDataURL('image/webp', 0.96);
+    }
+    return {
+      ok: true,
+      dataUrl,
+      width: canvas.width,
+      height: canvas.height,
+    };
+  }
+
+  function setSemiManualHudVisible(visible) {
+    const host = state.semiManual.hudHost || document.getElementById(SEMI_HUD_ID);
+    if (!host) return;
+    host.style.setProperty('display', visible ? 'block' : 'none', 'important');
+  }
+
+  function destroySemiManualSession() {
+    const sm = state.semiManual;
+    if (sm.stream) {
+      for (const track of sm.stream.getTracks()) {
+        if (sm.trackEndedHandler) {
+          try {
+            track.removeEventListener('ended', sm.trackEndedHandler);
+          } catch {}
+        }
+        try {
+          track.stop();
+        } catch {}
+      }
+    }
+    sm.stream = null;
+    sm.trackEndedHandler = null;
+    if (sm.hudHost && sm.hudHost.isConnected) {
+      sm.hudHost.remove();
+    }
+    const orphan = document.getElementById(SEMI_HUD_ID);
+    if (orphan) orphan.remove();
+    sm.hudHost = null;
+    sm.hudStatusEl = null;
+    sm.hudCountEl = null;
+    sm.hudHintEl = null;
+    sm.frameCount = 0;
+  }
+
+  function mountSemiManualHud({ frameCount = 1, shortcutLabel = 'Alt+Shift+L', statusText = '' } = {}) {
+    const sm = state.semiManual;
+    sm.frameCount = frameCount;
+    if (shortcutLabel) sm.shortcutLabel = shortcutLabel;
+
+    if (sm.hudHost && sm.hudHost.isConnected) {
+      if (sm.hudCountEl) sm.hudCountEl.textContent = `Tramo ${sm.frameCount}`;
+      if (sm.hudHintEl) {
+        sm.hudHintEl.textContent = `Baja el scroll del panel y pulsa ${sm.shortcutLabel} o "+ Tramo"`;
+      }
+      if (sm.hudStatusEl) {
+        sm.hudStatusEl.textContent = statusText || '';
+        sm.hudStatusEl.style.display = statusText ? 'block' : 'none';
+      }
+      setSemiManualHudVisible(true);
+      return;
+    }
+
+    const existing = document.getElementById(SEMI_HUD_ID);
+    if (existing) existing.remove();
+
+    const host = document.createElement('div');
+    host.id = SEMI_HUD_ID;
+    host.className = 'notranslate';
+    host.setAttribute('translate', 'no');
+    host.style.cssText =
+      'position:fixed !important;right:18px !important;bottom:18px !important;z-index:2147483647 !important;display:block !important;pointer-events:auto !important;';
+
+    const shadow = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = `
+      .hud {
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        background: rgba(15, 23, 42, 0.96);
+        color: #f8fafc;
+        border: 1px solid rgba(56, 189, 248, 0.55);
+        border-radius: 11px;
+        box-shadow: 0 12px 28px rgba(2, 6, 23, 0.55);
+        padding: 9px 11px;
+        min-width: 245px;
+        max-width: 300px;
+      }
+      .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .title { font-size: 12px; font-weight: 700; color: #e0f2fe; }
+      .pill {
+        font-size: 11px; font-weight: 700; color: #082f49; background: #38bdf8;
+        border-radius: 999px; padding: 1px 8px;
+      }
+      .hint { font-size: 11px; color: #cbd5e1; margin: 5px 0 8px; line-height: 1.3; }
+      .btns { display: flex; align-items: center; gap: 6px; }
+      button {
+        font-family: inherit; font-size: 11.5px; font-weight: 700; border-radius: 7px;
+        border: 1px solid #334155; cursor: pointer; padding: 5px 9px; color: #f8fafc; background: #1e293b;
+      }
+      button:hover { filter: brightness(1.12); }
+      .btn-snap { background: #0284c7; border-color: #38bdf8; color: #ffffff; flex: 1; }
+      .btn-finish { background: #16a34a; border-color: #4ade80; color: #ffffff; flex: 1; }
+      .btn-cancel { background: rgba(220, 38, 38, 0.18); border-color: rgba(248, 113, 113, 0.45); color: #fecaca; }
+    `;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'hud';
+
+    const top = document.createElement('div');
+    top.className = 'top';
+    const titleEl = document.createElement('span');
+    titleEl.className = 'title';
+    titleEl.textContent = 'Panel lateral semimanual';
+    const countEl = document.createElement('span');
+    countEl.className = 'pill';
+    countEl.textContent = `Tramo ${sm.frameCount}`;
+    top.append(titleEl, countEl);
+
+    const hintEl = document.createElement('div');
+    hintEl.className = 'hint';
+    hintEl.textContent = `Baja el scroll del panel y pulsa ${sm.shortcutLabel} o "+ Tramo"`;
+
+    const statusEl = document.createElement('div');
+    statusEl.className = 'hint';
+    statusEl.style.margin = '0 0 6px';
+    statusEl.style.color = '#38bdf8';
+    statusEl.textContent = statusText || '';
+    if (!statusText) statusEl.style.display = 'none';
+
+    const btns = document.createElement('div');
+    btns.className = 'btns';
+    const btnSnap = document.createElement('button');
+    btnSnap.type = 'button';
+    btnSnap.className = 'btn-snap';
+    btnSnap.textContent = '+ Tramo';
+    btnSnap.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'SEMI_MANUAL_SNAP' }).catch(() => {});
+    });
+
+    const btnFinish = document.createElement('button');
+    btnFinish.type = 'button';
+    btnFinish.className = 'btn-finish';
+    btnFinish.textContent = '✓ Finalizar';
+    btnFinish.addEventListener('click', () => {
+      btnFinish.disabled = true;
+      btnSnap.disabled = true;
+      statusEl.style.display = 'block';
+      statusEl.textContent = 'Capturando página completa...';
+      chrome.runtime.sendMessage({ type: 'SEMI_MANUAL_FINISH' }).catch(() => {});
+    });
+
+    const btnCancel = document.createElement('button');
+    btnCancel.type = 'button';
+    btnCancel.className = 'btn-cancel';
+    btnCancel.title = 'Cancelar captura semimanual';
+    btnCancel.textContent = '✕';
+    btnCancel.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'SEMI_MANUAL_CANCEL' }).catch(() => {});
+    });
+
+    btns.append(btnSnap, btnFinish, btnCancel);
+    wrap.append(top, hintEl, statusEl, btns);
+    shadow.append(style, wrap);
+    (document.body || document.documentElement).appendChild(host);
+
+    sm.hudHost = host;
+    sm.hudCountEl = countEl;
+    sm.hudHintEl = hintEl;
+    sm.hudStatusEl = statusEl;
+  }
+
+  async function startSemiManualSession({
+    streamId,
+    settleMs = 350,
+    pinToTop = true,
+    shortcutLabel = 'Alt+Shift+L',
+  } = {}) {
+    destroySemiManualSession();
+    const stream = await getDesktopMediaStream(streamId);
+    state.semiManual.stream = stream;
+    state.semiManual.shortcutLabel = shortcutLabel || 'Alt+Shift+L';
+
+    const [videoTrack] = stream.getVideoTracks();
+    if (videoTrack) {
+      const onEnded = () => {
+        chrome.runtime.sendMessage({ type: 'SEMI_MANUAL_FINISH', fromTrackEnd: true }).catch(() => {});
+      };
+      state.semiManual.trackEndedHandler = onEnded;
+      videoTrack.addEventListener('ended', onEnded, { once: true });
+    }
+
+    if (pinToTop) {
+      blurFocusedElement();
+      setPageScrollY(0);
+    }
+    await sleep(settleMs);
+    if (pinToTop && getCurrentScrollY() > 2) {
+      blurFocusedElement();
+      setPageScrollY(0);
+      await sleep(90);
+    }
+
+    const canvas = await grabCanvasFromDesktopStream(stream);
+    const encoded = encodeCanvasToDataUrl(canvas);
+    mountSemiManualHud({ frameCount: 1, shortcutLabel });
+    return encoded;
+  }
+
+  async function snapSemiManualFrame(settleMs = 80, frameNumber = null) {
+    if (!state.semiManual.stream) {
+      throw new Error('No hay sesión semimanual activa en esta pestaña');
+    }
+    setSemiManualHudVisible(false);
+    await nextFrame();
+    await nextFrame();
+    if (settleMs > 0) await sleep(settleMs);
+
+    try {
+      const canvas = await grabCanvasFromDesktopStream(state.semiManual.stream);
+      const nextCount = typeof frameNumber === 'number' ? frameNumber : state.semiManual.frameCount + 1;
+      mountSemiManualHud({ frameCount: nextCount });
+      return encodeCanvasToDataUrl(canvas);
+    } catch (err) {
+      setSemiManualHudVisible(true);
+      throw err;
+    }
+  }
+
   async function captureFrameWithStreamId(streamId, settleMs = 350, pinToTop = false) {
     let stream = null;
     try {
       stream = await getDesktopMediaStream(streamId);
-
-      const [videoTrack] = stream.getVideoTracks();
-      if (!videoTrack) {
-        throw new Error('No se obtuvo pista de vídeo de la pantalla');
-      }
 
       if (pinToTop) {
         blurFocusedElement();
@@ -864,84 +1178,8 @@
         await sleep(90);
       }
 
-      let canvas = null;
-      if (typeof ImageCapture === 'function') {
-        const imageCapture = new ImageCapture(videoTrack);
-        for (let grabTry = 0; grabTry < 2 && !canvas; grabTry++) {
-          if (grabTry > 0) await sleep(100);
-          try {
-            const bitmap = await grabFrameWithTimeout(imageCapture, 1500);
-            if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
-              canvas = document.createElement('canvas');
-              canvas.width = bitmap.width;
-              canvas.height = bitmap.height;
-              const ctx = canvas.getContext('2d');
-              ctx.drawImage(bitmap, 0, 0);
-              bitmap.close();
-            } else if (bitmap) {
-              bitmap.close();
-            }
-          } catch {
-            canvas = null;
-          }
-        }
-      }
-
-      if (!canvas) {
-        const video = document.createElement('video');
-        video.muted = true;
-        video.playsInline = true;
-        video.srcObject = stream;
-        try {
-          await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('Tiempo agotado esperando vídeo de pantalla')), 4500);
-            const onReady = async () => {
-              try {
-                await video.play();
-                clearTimeout(timer);
-                resolve();
-              } catch (e) {
-                clearTimeout(timer);
-                reject(e);
-              }
-            };
-            if (video.readyState >= 2) {
-              onReady();
-            } else {
-              video.addEventListener('loadeddata', onReady, { once: true });
-            }
-          });
-          if (typeof video.requestVideoFrameCallback === 'function') {
-            await Promise.race([
-              new Promise((resolve) => video.requestVideoFrameCallback(() => resolve())),
-              sleep(300),
-            ]);
-          } else {
-            await nextFrame();
-            await nextFrame();
-          }
-          if (video.videoWidth <= 0 || video.videoHeight <= 0) {
-            throw new Error('El vídeo de pantalla devolvió dimensiones 0x0');
-          }
-          canvas = document.createElement('canvas');
-          canvas.width = video.videoWidth;
-          canvas.height = video.videoHeight;
-          canvas.getContext('2d').drawImage(video, 0, 0);
-        } finally {
-          video.srcObject = null;
-        }
-      }
-
-      let dataUrl = canvas.toDataURL('image/png');
-      if (dataUrl.length > 20_000_000) {
-        dataUrl = canvas.toDataURL('image/webp', 0.96);
-      }
-      return {
-        ok: true,
-        dataUrl,
-        width: canvas.width,
-        height: canvas.height,
-      };
+      const canvas = await grabCanvasFromDesktopStream(stream);
+      return encodeCanvasToDataUrl(canvas);
     } finally {
       if (stream) {
         for (const track of stream.getTracks()) {
@@ -1012,6 +1250,53 @@
         .then((res) => reply(res))
         .catch((err) => reply({ ok: false, error: err?.message || String(err) }));
       return true;
+    }
+
+    if (message.type === 'SEMI_MANUAL_START_SESSION') {
+      Promise.resolve()
+        .then(() => startSemiManualSession(message))
+        .then((res) => reply(res))
+        .catch((err) => {
+          destroySemiManualSession();
+          reply({ ok: false, error: err?.message || String(err) });
+        });
+      return true;
+    }
+
+    if (message.type === 'SEMI_MANUAL_SNAP') {
+      Promise.resolve()
+        .then(() => snapSemiManualFrame(message.settleMs ?? 80, message.frameNumber ?? null))
+        .then((res) => reply(res))
+        .catch((err) => reply({ ok: false, error: err?.message || String(err) }));
+      return true;
+    }
+
+    if (message.type === 'SEMI_MANUAL_UPDATE_HUD') {
+      try {
+        if (message.visible === false) {
+          setSemiManualHudVisible(false);
+        } else {
+          mountSemiManualHud({
+            frameCount: message.frameCount ?? state.semiManual.frameCount ?? 1,
+            shortcutLabel: message.shortcutLabel,
+            statusText: message.statusText || '',
+          });
+        }
+        reply({ ok: true });
+      } catch (err) {
+        reply({ ok: false, error: err?.message || String(err) });
+      }
+      return false;
+    }
+
+    if (message.type === 'SEMI_MANUAL_FINISH' || message.type === 'SEMI_MANUAL_CANCEL') {
+      try {
+        destroySemiManualSession();
+        reply({ ok: true });
+      } catch (err) {
+        reply({ ok: false, error: err?.message || String(err) });
+      }
+      return false;
     }
 
     return false;

@@ -9,6 +9,7 @@ import {
   computeSplitCompositeLayout,
   computeTileContentBounds,
   computeTileDrawRect,
+  detectSidePanelScrollDelta,
   estimateViewportRect,
   findDisplayForWindow,
   findSplitViewPartnerTab,
@@ -32,6 +33,7 @@ import {
   translateStringsWithFetcher,
 } from '../shared/translator.js';
 import {
+  CAPTURE_MODES,
   DEFAULTS,
   MSG,
   SETTINGS_VERSION,
@@ -3973,4 +3975,112 @@ test('computeSplitCompositeLayout compone ambos paneles sin traslapes, rellena e
   assert.ok(marginFnMatch[0].includes('sampleCanvasRegionBackground'));
   assert.ok(previewSrc.includes('sampleMarginBackgroundColor'));
   assert.ok(previewSrc.includes('computeSplitCompositeLayout'));
+});
+
+test('modo semimanual (Alt+Shift+L): manifest, constantes, detectSidePanelScrollDelta y wiring completo', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.commands['capture-semi-manual-side']?.suggested_key?.default, 'Alt+Shift+L');
+  assert.equal(CAPTURE_MODES.SEMI_MANUAL_SIDE, 'semi_manual_side');
+  assert.equal(MSG.SEMI_MANUAL_START_SESSION, 'SEMI_MANUAL_START_SESSION');
+  assert.equal(MSG.SEMI_MANUAL_SNAP, 'SEMI_MANUAL_SNAP');
+  assert.equal(MSG.SEMI_MANUAL_FINISH, 'SEMI_MANUAL_FINISH');
+  assert.equal(MSG.SEMI_MANUAL_CANCEL, 'SEMI_MANUAL_CANCEL');
+  assert.equal(MSG.SEMI_MANUAL_STATUS, 'SEMI_MANUAL_STATUS');
+  assert.equal(MSG.SEMI_MANUAL_UPDATE_HUD, 'SEMI_MANUAL_UPDATE_HUD');
+  assert.equal(MSG.BRIDGE_STOP_STREAM, 'BRIDGE_STOP_STREAM');
+
+  // Construir buffer sintético de Google Lens 400x700 (70px header fijo, 65px footer fijo, tarjetas texturizadas)
+  const W = 400;
+  const H = 700;
+  const topH = 70;
+  const botH = 65;
+
+  const paintLensFrame = (scrollOffset, sbPos) => {
+    const rgba = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = (y * W + x) * 4;
+        let r = 31;
+        let g = 31;
+        let b = 31;
+
+        if (y < topH) {
+          r = 43;
+          g = 43;
+          b = 43;
+          if (y >= 20 && y <= 45 && x >= 24 && x <= 140) {
+            r = 220;
+            g = 220;
+            b = 220;
+          }
+        } else if (y >= H - botH) {
+          r = 24;
+          g = 24;
+          b = 27;
+          if (y >= H - 44 && y <= H - 16 && x >= 20 && x <= 320) {
+            r = 56;
+            g = 189;
+            b = 248;
+          }
+        } else if (x >= W - 14) {
+          // Barra scrollbar móvil a la derecha (debe ignorarse en detección)
+          const inThumb = y >= sbPos && y < sbPos + 90;
+          r = inThumb ? 140 : 40;
+          g = inThumb ? 140 : 40;
+          b = inThumb ? 140 : 40;
+        } else {
+          // Contenido desplazable: tarjetas únicas dependientes de contentY
+          const cy = y - topH + scrollOffset;
+          const cardIdx = Math.floor(cy / 120);
+          const localY = cy % 120;
+          if (localY >= 12 && localY < 104 && x >= 20 && x < 360) {
+            const seed = (cardIdx * 73 + Math.floor(x / 18) * 19 + Math.floor(localY / 10) * 11) & 255;
+            r = (80 + seed * 3 + cardIdx * 41) % 245;
+            g = (40 + ((cy * 5) % 170) + x % 50) % 245;
+            b = (190 - ((cardIdx * 29 + seed) % 160)) % 245;
+          }
+        }
+        rgba[i] = r;
+        rgba[i + 1] = g;
+        rgba[i + 2] = b;
+        rgba[i + 3] = 255;
+      }
+    }
+    return rgba;
+  };
+
+  const frame0 = paintLensFrame(0, 80);
+  const frameIdentical = paintLensFrame(0, 80);
+  const resIdentical = detectSidePanelScrollDelta(frame0, frameIdentical, W, H);
+  assert.equal(resIdentical.status, 'identical');
+  assert.equal(resIdentical.deltaY, 0);
+  assert.equal(resIdentical.newSliceH, 0);
+
+  // Scroll de 260px con scrollbar móvil
+  const frame1 = paintLensFrame(260, 220);
+  const resMatched = detectSidePanelScrollDelta(frame0, frame1, W, H);
+  assert.equal(resMatched.status, 'matched');
+  assert.equal(resMatched.staticTopH, topH);
+  assert.equal(resMatched.staticBotH, botH);
+  assert.ok(Math.abs(resMatched.deltaY - 260) <= 1, `deltaY esperado ~260, got ${resMatched.deltaY}`);
+  assert.equal(resMatched.newSliceH, resMatched.deltaY);
+
+  // Salto sin traslape (> scrollH)
+  const frameJump = paintLensFrame(1200, 480);
+  const resJump = detectSidePanelScrollDelta(frame0, frameJump, W, H);
+  assert.equal(resJump.status, 'no_overlap');
+  assert.equal(resJump.newSliceH, H - resJump.staticTopH - resJump.staticBotH);
+  assert.ok(resJump.newSliceH >= H - topH - botH - 20);
+
+  // Verificación estática de integración en popup, service-worker, capture-helper, db y preview
+  const swSrc = fs.readFileSync(path.join(ROOT, 'background', 'service-worker.js'), 'utf8');
+  const capSrc = fs.readFileSync(path.join(ROOT, 'content', 'capture-helper.js'), 'utf8');
+  const prevSrc = fs.readFileSync(path.join(ROOT, 'preview', 'preview.js'), 'utf8');
+  const popHtml = fs.readFileSync(path.join(ROOT, 'popup', 'popup.html'), 'utf8');
+  assert.ok(swSrc.includes('capture-semi-manual-side'));
+  assert.ok(swSrc.includes('startSemiManualSession'));
+  assert.ok(capSrc.includes('__fullcap_semimanual_hud__'));
+  assert.ok(prevSrc.includes('stitchSideFramesToCanvas'));
+  assert.ok(popHtml.includes('id="btnSemiManualSide"'));
+  assert.ok(popHtml.includes('id="semiManualActiveBox"'));
 });

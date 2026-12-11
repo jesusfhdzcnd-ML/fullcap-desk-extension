@@ -11,6 +11,7 @@ import { CAPTURE_MODES, DEFAULTS, LIMITS, MSG, SETTINGS_VERSION } from '../share
 import {
   deleteCapture,
   getPartnerCaptureId,
+  getSideFramesCaptureId,
   pruneOldCaptures,
   saveCaptureMeta,
   saveTile,
@@ -38,6 +39,7 @@ import {
 } from '../shared/messaging.js';
 
 let activeCaptureRunning = false;
+let activeSemiManualSession = null;
 let lastCaptureTimestamp = 0;
 const translationCache = new Map();
 const providerCooldownState = { googleUntil: 0 };
@@ -549,7 +551,13 @@ async function captureScreenViaBridge(
   originalTab,
   originalWin,
   captureId,
-  { pinToTop = false, hideSticky = true, isShortPage = false } = {},
+  {
+    pinToTop = false,
+    hideSticky = true,
+    isShortPage = false,
+    keepBridgeOpen = false,
+    sideFrameIndex = null,
+  } = {},
 ) {
   const popupW = 720;
   const popupH = 560;
@@ -564,6 +572,7 @@ async function captureScreenViaBridge(
 
   let bridgeWinId = null;
   let bridgeWinClosed = false;
+  let keepBridgeOpenSucceeded = false;
   const onBridgeWindowRemoved = (closedId) => {
     if (closedId === bridgeWinId) {
       bridgeWinClosed = true;
@@ -726,6 +735,8 @@ async function captureScreenViaBridge(
           {
             type: MSG.BRIDGE_SNAP_FRAME,
             captureId,
+            keepStream: Boolean(keepBridgeOpen),
+            sideFrameIndex: typeof sideFrameIndex === 'number' ? sideFrameIndex : undefined,
           },
           { frameId: 0 },
         ),
@@ -747,10 +758,17 @@ async function captureScreenViaBridge(
       throw new Error(snapRes?.error || 'Falló la captura de pantalla en el puente');
     }
 
-    return { ok: true, width: snapRes.width, height: snapRes.height };
+    keepBridgeOpenSucceeded = Boolean(keepBridgeOpen);
+    return {
+      ok: true,
+      width: snapRes.width,
+      height: snapRes.height,
+      bridgeWinId,
+      bridgeTabId,
+    };
   } finally {
     chrome.windows.onRemoved.removeListener(onBridgeWindowRemoved);
-    if (bridgeWinId !== null) {
+    if (bridgeWinId !== null && !keepBridgeOpenSucceeded) {
       try {
         await chrome.windows.remove(bridgeWinId);
       } catch {
@@ -901,6 +919,501 @@ async function runScrollCapture(tab, captureId, settings, initialPageInfo) {
   };
 }
 
+async function prepareMainTabForCapture(tab, settings, { triggeredByShortcut = false } = {}) {
+  if (settings.autoExpandBeforeCapture) {
+    try {
+      setBadge('EXP', '#0ea5e9');
+      const expRes = await withTimeout(expandTabSections(tab.id), 8000, 'expansión previa');
+      if (expRes?.expandedNow > 0) {
+        await sleep(350);
+      }
+    } catch (expErr) {
+      console.warn('[FullCap] Expansión previa a captura omitida:', expErr?.message || expErr);
+    }
+  }
+
+  try {
+    const trState = await getTabTranslationState(tab.id);
+    const preTr = resolvePreCaptureTranslation(settings, { triggeredByShortcut });
+    const targetLang =
+      preTr.targetLang || settings.translateTargetLang || DEFAULTS.translateTargetLang;
+    const alreadyAtTarget =
+      trState.isTranslated &&
+      normalizeLangCode(trState.targetLang) === normalizeLangCode(targetLang);
+
+    const languageUndetected =
+      !normalizeLangCode(trState.detectedLang) && !normalizeLangCode(trState.htmlLang);
+    const needsTranslation =
+      preTr.enabled &&
+      !alreadyAtTarget &&
+      (shouldAutoTranslate(trState.detectedLang, targetLang, trState.htmlLang) ||
+        trState.isTranslated ||
+        (preTr.source === 'shortcut' && languageUndetected));
+
+    if (needsTranslation) {
+      setBadge('TR', '#0891b2');
+      await withTimeout(
+        translateTab(tab.id, targetLang, {
+          observeMutations: false,
+          showBadge: false,
+          fastCaptureMode: Boolean(settings.fastTranslateSkipFooter),
+        }),
+        30000,
+        'traducción previa',
+      );
+      await sleep(250);
+      tab = await chrome.tabs.get(tab.id).catch(() => tab);
+    } else if (trState.isTranslated && trState.targetLang) {
+      // Pausar el MutationObserver mientras se miden y capturan los bloques
+      await withTimeout(
+        chrome.tabs.sendMessage(tab.id, {
+          type: MSG.APPLY_PAGE_TRANSLATION,
+          targetLang: trState.targetLang,
+          observeMutations: false,
+        }),
+        10000,
+        'pausa traducción',
+      ).catch(() => {});
+    }
+  } catch (trErr) {
+    console.warn('[FullCap] Traducción previa a captura omitida:', trErr?.message || trErr);
+  }
+  setBadge('...');
+
+  await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+  const readyTab = await waitForTabComplete(tab.id, 3000);
+  if (!readyTab) {
+    throw createCancelledError('La pestaña se cerró antes de iniciar la captura.');
+  }
+  tab = readyTab;
+  if (isRestrictedUrl(tab.url)) {
+    throw new Error(
+      'La pestaña cambió a una página interna que no permite desplazamiento ni scripting.',
+    );
+  }
+
+  await ensureHelperInjected(tab.id);
+
+  const prepRes = await sendCaptureHelperMessage(
+    tab.id,
+    {
+      type: MSG.PREPARE_SCROLL,
+      hideSticky: settings.hideSticky,
+    },
+    { timeoutMs: 12000, retryOnChannelClose: true },
+  );
+  if (!prepRes?.ok || !prepRes.info) {
+    throw new Error(prepRes?.error || 'No se pudo preparar el desplazamiento de la página');
+  }
+
+  return { tab, pageInfo: prepRes.info };
+}
+
+async function getSemiManualShortcutLabel() {
+  try {
+    const cmds = await chrome.commands.getAll();
+    const hit = cmds.find((c) => c.name === 'capture-semi-manual-side');
+    if (hit?.shortcut) return hit.shortcut;
+  } catch {}
+  return 'Alt+Shift+L';
+}
+
+async function cleanupSemiManualStreamResources(session) {
+  if (!session) return;
+  if (session.tab?.id) {
+    await chrome.tabs
+      .sendMessage(session.tab.id, { type: MSG.SEMI_MANUAL_FINISH }, { frameId: 0 })
+      .catch(() => {});
+  }
+  if (session.bridgeWinId !== null && session.bridgeWinId !== undefined) {
+    if (session.bridgeTabId) {
+      await chrome.tabs
+        .sendMessage(
+          session.bridgeTabId,
+          { type: MSG.BRIDGE_STOP_STREAM, captureId: session.captureId },
+          { frameId: 0 },
+        )
+        .catch(() => {});
+    }
+    await chrome.windows.remove(session.bridgeWinId).catch(() => {});
+  }
+}
+
+async function startSemiManualSession(
+  tab,
+  settings,
+  delayBeforeStartMs = 0,
+  { triggeredByShortcut = false } = {},
+) {
+  if (activeCaptureRunning || activeSemiManualSession) {
+    return { ok: false, error: 'Ya hay una captura o sesión semimanual en progreso.' };
+  }
+
+  activeCaptureRunning = true;
+  const captureId = `cap_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  let helperInjected = false;
+  let captureStarted = false;
+  let keepErrorBadge = false;
+
+  chrome.storage.local.remove('lastCaptureError').catch(() => {});
+
+  try {
+    if (delayBeforeStartMs > 0) {
+      await sleep(delayBeforeStartMs);
+    }
+    if (!tab || !tab.id) {
+      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      tab = activeTab;
+    }
+    if (!tab || !tab.id) {
+      throw new Error('No se encontró una pestaña activa para capturar.');
+    }
+    if (isRestrictedUrl(tab.url)) {
+      throw new Error('Las páginas internas del navegador no permiten captura semimanual con scroll.');
+    }
+
+    const win = await chrome.windows.get(tab.windowId);
+    const displays = await getDisplaysSafe();
+    const matchedDisplay = findDisplayForWindow(win, displays);
+
+    setBadge('...');
+    const prepared = await prepareMainTabForCapture(tab, settings, { triggeredByShortcut });
+    tab = prepared.tab;
+    const pageInfo = prepared.pageInfo;
+    helperInjected = true;
+    const tabZoom = await chrome.tabs.getZoom(tab.id).catch(() => 1);
+    const shortcutLabel = await getSemiManualShortcutLabel();
+
+    await saveCaptureMeta({
+      id: captureId,
+      createdAt: Date.now(),
+      mode: CAPTURE_MODES.FULL_DESK,
+      requestedMode: CAPTURE_MODES.SEMI_MANUAL_SIDE,
+      restrictedNotice: false,
+      url: tab.url || '',
+      title: tab.title || 'Captura',
+      windowInfo: {
+        id: win.id,
+        left: win.left,
+        top: win.top,
+        width: win.width,
+        height: win.height,
+        state: win.state,
+      },
+      displayInfo: matchedDisplay
+        ? {
+            id: matchedDisplay.id,
+            bounds: matchedDisplay.bounds,
+            workArea: matchedDisplay.workArea,
+            isPrimary: matchedDisplay.isPrimary,
+          }
+        : null,
+      pageInfo,
+      tabZoom,
+      settings,
+      semiManualSideCount: 0,
+    });
+
+    setBadge('SCR');
+    let streamMode = 'primary';
+    let bridgeWinId = null;
+    let bridgeTabId = null;
+    let firstFrameOk = false;
+
+    if (isSecureForContentCapture(tab.url)) {
+      let streamId = null;
+      let cancelledByChoose = false;
+      try {
+        streamId = await chooseDesktopScreen(tab);
+        if (!streamId) cancelledByChoose = true;
+      } catch (err) {
+        if (isTabOrWindowGoneError(err) || !(await chrome.tabs.get(tab.id).catch(() => null))) {
+          cancelledByChoose = true;
+        }
+      }
+      if (cancelledByChoose) {
+        await deleteCapture(captureId).catch(() => {});
+        return { ok: false, cancelled: true };
+      }
+
+      if (streamId) {
+        try {
+          const startRes = await withTimeout(
+            chrome.tabs.sendMessage(
+              tab.id,
+              {
+                type: MSG.SEMI_MANUAL_START_SESSION,
+                streamId,
+                settleMs: 360,
+                pinToTop: true,
+                shortcutLabel,
+              },
+              { frameId: 0 },
+            ),
+            10000,
+            MSG.SEMI_MANUAL_START_SESSION,
+          );
+          if (startRes?.ok && startRes.dataUrl) {
+            const blob = dataUrlToBlob(startRes.dataUrl);
+            await updateCaptureScreenFrame(captureId, blob, startRes.width, startRes.height);
+            await saveTile(getSideFramesCaptureId(captureId), 0, {
+              blob,
+              width: startRes.width,
+              height: startRes.height,
+            });
+            firstFrameOk = true;
+          }
+        } catch {
+          firstFrameOk = false;
+        }
+      }
+    }
+
+    if (!firstFrameOk) {
+      streamMode = 'bridge';
+      const bridgeRes = await captureScreenViaBridge(tab, win, captureId, {
+        pinToTop: true,
+        hideSticky: settings.hideSticky,
+        isShortPage: (pageInfo?.maxScrollY || 0) <= 2,
+        keepBridgeOpen: true,
+        sideFrameIndex: 0,
+      });
+      if (bridgeRes.cancelled) {
+        await deleteCapture(captureId).catch(() => {});
+        return { ok: false, cancelled: true };
+      }
+      if (!bridgeRes.ok) {
+        throw new Error(bridgeRes.error || 'No se pudo iniciar la transmisión para captura semimanual');
+      }
+      bridgeWinId = bridgeRes.bridgeWinId ?? null;
+      bridgeTabId = bridgeRes.bridgeTabId ?? null;
+      await chrome.tabs
+        .sendMessage(
+          tab.id,
+          {
+            type: MSG.SEMI_MANUAL_UPDATE_HUD,
+            frameCount: 1,
+            shortcutLabel,
+          },
+          { frameId: 0 },
+        )
+        .catch(() => {});
+    }
+
+    activeSemiManualSession = {
+      captureId,
+      tab,
+      win,
+      settings,
+      pageInfo,
+      streamMode,
+      bridgeWinId,
+      bridgeTabId,
+      shortcutLabel,
+      frameCount: 1,
+      busy: false,
+      finishing: false,
+    };
+    await saveCaptureMeta({ id: captureId, semiManualSideCount: 1 });
+    captureStarted = true;
+    setBadge('L1', '#0284c7');
+    return { ok: true, captureId, frameCount: 1 };
+  } catch (err) {
+    if (err?.cancelled) {
+      await deleteCapture(captureId).catch(() => {});
+      return { ok: false, cancelled: true };
+    }
+    const errMsg = formatCaptureError(err);
+    await chrome.storage.local
+      .set({ lastCaptureError: { message: errMsg, ts: Date.now() } })
+      .catch(() => {});
+    keepErrorBadge = true;
+    setBadge('ERR', '#dc2626');
+    setTimeout(() => {
+      if (!activeCaptureRunning && !activeSemiManualSession) setBadge('');
+    }, 4000);
+    await deleteCapture(captureId).catch(() => {});
+    return { ok: false, error: errMsg };
+  } finally {
+    if (!captureStarted) {
+      if (helperInjected && tab?.id) {
+        chrome.tabs.sendMessage(tab.id, { type: MSG.RESTORE_PAGE }, { frameId: 0 }).catch(() => {});
+      }
+      if (!keepErrorBadge) setBadge('');
+      activeCaptureRunning = false;
+    }
+  }
+}
+
+async function snapNextSemiManualFrame() {
+  const session = activeSemiManualSession;
+  if (!session || session.busy || session.finishing) {
+    return { ok: false, error: 'Sesión semimanual ocupada o inactiva.' };
+  }
+  if (session.frameCount >= 25) {
+    return { ok: false, error: 'Se alcanzó el máximo de 25 tramos semimanuales.' };
+  }
+
+  session.busy = true;
+  const nextIndex = session.frameCount;
+  try {
+    await chrome.windows.update(session.win.id, { focused: true }).catch(() => {});
+    await chrome.tabs.update(session.tab.id, { active: true }).catch(() => {});
+
+    if (session.streamMode === 'primary') {
+      const snapRes = await withTimeout(
+        chrome.tabs.sendMessage(
+          session.tab.id,
+          {
+            type: MSG.SEMI_MANUAL_SNAP,
+            settleMs: 90,
+            frameNumber: nextIndex + 1,
+          },
+          { frameId: 0 },
+        ),
+        10000,
+        MSG.SEMI_MANUAL_SNAP,
+      );
+      if (!snapRes?.ok || !snapRes.dataUrl) {
+        throw new Error(snapRes?.error || 'No se pudo capturar el tramo semimanual');
+      }
+      const blob = dataUrlToBlob(snapRes.dataUrl);
+      await saveTile(getSideFramesCaptureId(session.captureId), nextIndex, {
+        blob,
+        width: snapRes.width,
+        height: snapRes.height,
+      });
+    } else {
+      await chrome.tabs
+        .sendMessage(
+          session.tab.id,
+          { type: MSG.SEMI_MANUAL_UPDATE_HUD, visible: false },
+          { frameId: 0 },
+        )
+        .catch(() => {});
+      await sleep(90);
+      const snapRes = await withTimeout(
+        chrome.tabs.sendMessage(
+          session.bridgeTabId,
+          {
+            type: MSG.BRIDGE_SNAP_FRAME,
+            captureId: session.captureId,
+            keepStream: true,
+            sideFrameIndex: nextIndex,
+          },
+          { frameId: 0 },
+        ),
+        12000,
+        MSG.BRIDGE_SNAP_FRAME,
+      );
+      await chrome.tabs
+        .sendMessage(
+          session.tab.id,
+          {
+            type: MSG.SEMI_MANUAL_UPDATE_HUD,
+            visible: true,
+            frameCount: nextIndex + 1,
+            shortcutLabel: session.shortcutLabel,
+          },
+          { frameId: 0 },
+        )
+        .catch(() => {});
+      if (!snapRes?.ok) {
+        throw new Error(snapRes?.error || 'No se pudo capturar el tramo desde el puente');
+      }
+    }
+
+    session.frameCount = nextIndex + 1;
+    await saveCaptureMeta({ id: session.captureId, semiManualSideCount: session.frameCount });
+    setBadge(`L${session.frameCount}`, '#0284c7');
+    return { ok: true, frameCount: session.frameCount };
+  } finally {
+    session.busy = false;
+  }
+}
+
+async function finishSemiManualSession() {
+  const session = activeSemiManualSession;
+  if (!session || session.finishing) {
+    return { ok: false, error: 'No hay sesión semimanual activa.' };
+  }
+  session.finishing = true;
+  const { captureId, settings, pageInfo } = session;
+  let tab = session.tab;
+  let completed = false;
+  let keepErrBadge = false;
+
+  try {
+    await cleanupSemiManualStreamResources(session);
+    await saveCaptureMeta({ id: captureId, semiManualSideCount: session.frameCount });
+
+    await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+    setBadge('10%');
+    const scrollSummary = await runScrollCapture(tab, captureId, settings, pageInfo);
+
+    await saveCaptureMeta({
+      id: captureId,
+      tileCount: scrollSummary.tilesMeta.length,
+      totalHeightCss: scrollSummary.totalHeightCss,
+      hitTileLimit: scrollSummary.hitTileLimit,
+      semiManualSideCount: session.frameCount,
+    });
+
+    await pruneOldCaptures(LIMITS.KEEP_CAPTURES);
+    completed = true;
+
+    await chrome.tabs.create({
+      url: chrome.runtime.getURL(`preview/preview.html?id=${encodeURIComponent(captureId)}`),
+      index: typeof tab.index === 'number' ? tab.index + 1 : undefined,
+      windowId: tab.windowId,
+      active: true,
+    });
+
+    return { ok: true, captureId, frameCount: session.frameCount };
+  } catch (err) {
+    if (!completed) {
+      deleteCapture(captureId).catch(() => {});
+    }
+    const errMsg = formatCaptureError(err);
+    await chrome.storage.local
+      .set({ lastCaptureError: { message: errMsg, ts: Date.now() } })
+      .catch(() => {});
+    keepErrBadge = true;
+    setBadge('ERR', '#dc2626');
+    setTimeout(() => {
+      if (!activeCaptureRunning && !activeSemiManualSession) setBadge('');
+    }, 4000);
+    return { ok: false, error: errMsg };
+  } finally {
+    if (tab?.id) {
+      chrome.tabs.sendMessage(tab.id, { type: MSG.RESTORE_PAGE }, { frameId: 0 }).catch(() => {});
+    }
+    activeSemiManualSession = null;
+    activeCaptureRunning = false;
+    if (!keepErrBadge) setBadge('');
+  }
+}
+
+async function cancelSemiManualSession() {
+  const session = activeSemiManualSession;
+  if (!session) return { ok: true };
+  session.finishing = true;
+  try {
+    await cleanupSemiManualStreamResources(session);
+    if (session.tab?.id) {
+      await chrome.tabs
+        .sendMessage(session.tab.id, { type: MSG.RESTORE_PAGE }, { frameId: 0 })
+        .catch(() => {});
+    }
+    await deleteCapture(session.captureId).catch(() => {});
+    return { ok: true };
+  } finally {
+    activeSemiManualSession = null;
+    activeCaptureRunning = false;
+    setBadge('');
+  }
+}
+
 async function runCapture(
   tab,
   requestedMode,
@@ -908,7 +1421,10 @@ async function runCapture(
   delayBeforeStartMs = 0,
   { triggeredByShortcut = false } = {},
 ) {
-  if (activeCaptureRunning) {
+  if (requestedMode === CAPTURE_MODES.SEMI_MANUAL_SIDE) {
+    return startSemiManualSession(tab, settings, delayBeforeStartMs, { triggeredByShortcut });
+  }
+  if (activeCaptureRunning || activeSemiManualSession) {
     return { ok: false, error: 'Ya hay una captura en progreso.' };
   }
 
@@ -954,98 +1470,13 @@ async function runCapture(
 
     setBadge('...');
 
-    if (!restricted && effectiveMode !== CAPTURE_MODES.VISIBLE_DESK) {
-      if (settings.autoExpandBeforeCapture) {
-        try {
-          setBadge('EXP', '#0ea5e9');
-          const expRes = await withTimeout(expandTabSections(tab.id), 8000, 'expansión previa');
-          if (expRes?.expandedNow > 0) {
-            await sleep(350);
-          }
-        } catch (expErr) {
-          console.warn('[FullCap] Expansión previa a captura omitida:', expErr?.message || expErr);
-        }
-      }
-
-      try {
-        const trState = await getTabTranslationState(tab.id);
-        const preTr = resolvePreCaptureTranslation(settings, { triggeredByShortcut });
-        const targetLang =
-          preTr.targetLang || settings.translateTargetLang || DEFAULTS.translateTargetLang;
-        const alreadyAtTarget =
-          trState.isTranslated &&
-          normalizeLangCode(trState.targetLang) === normalizeLangCode(targetLang);
-
-        const languageUndetected =
-          !normalizeLangCode(trState.detectedLang) && !normalizeLangCode(trState.htmlLang);
-        const needsTranslation =
-          preTr.enabled &&
-          !alreadyAtTarget &&
-          (shouldAutoTranslate(trState.detectedLang, targetLang, trState.htmlLang) ||
-            trState.isTranslated ||
-            (preTr.source === 'shortcut' && languageUndetected));
-
-        if (needsTranslation) {
-          setBadge('TR', '#0891b2');
-          await withTimeout(
-            translateTab(tab.id, targetLang, {
-              observeMutations: false,
-              showBadge: false,
-              fastCaptureMode: Boolean(settings.fastTranslateSkipFooter),
-            }),
-            30000,
-            'traducción previa',
-          );
-          await sleep(250);
-          tab = await chrome.tabs.get(tab.id).catch(() => tab);
-        } else if (trState.isTranslated && trState.targetLang) {
-          // Pausar el MutationObserver mientras se miden y capturan los bloques
-          await withTimeout(
-            chrome.tabs.sendMessage(tab.id, {
-              type: MSG.APPLY_PAGE_TRANSLATION,
-              targetLang: trState.targetLang,
-              observeMutations: false,
-            }),
-            10000,
-            'pausa traducción',
-          ).catch(() => {});
-        }
-      } catch (trErr) {
-        console.warn('[FullCap] Traducción previa a captura omitida:', trErr?.message || trErr);
-      }
-      setBadge('...');
-    }
-
     let pageInfo = null;
     if (!restricted && effectiveMode !== CAPTURE_MODES.VISIBLE_DESK) {
-      await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
-      const readyTab = await waitForTabComplete(tab.id, 3000);
-      if (!readyTab) {
-        throw createCancelledError('La pestaña se cerró antes de iniciar la captura.');
-      }
-      tab = readyTab;
-      if (isRestrictedUrl(tab.url)) {
-        throw new Error(
-          'La pestaña cambió a una página interna que no permite desplazamiento ni scripting.',
-        );
-      }
-
-      await ensureHelperInjected(tab.id);
+      const prepared = await prepareMainTabForCapture(tab, settings, { triggeredByShortcut });
+      tab = prepared.tab;
+      pageInfo = prepared.pageInfo;
       helperInjected = true;
       contentCaptureReady = true;
-
-      const prepRes = await sendCaptureHelperMessage(
-        tab.id,
-        {
-          type: MSG.PREPARE_SCROLL,
-          hideSticky: settings.hideSticky,
-        },
-        { timeoutMs: 12000, retryOnChannelClose: true },
-      );
-      if (!prepRes?.ok || !prepRes.info) {
-        throw new Error(prepRes?.error || 'No se pudo preparar el desplazamiento de la página');
-      }
-      pageInfo = prepRes.info;
 
       if (effectiveMode === CAPTURE_MODES.FULL_DESK) {
         const windowTabs = await chrome.tabs.query({ windowId: tab.windowId }).catch(() => []);
@@ -1410,8 +1841,40 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === MSG.SEMI_MANUAL_STATUS) {
+    reply({
+      ok: true,
+      active: Boolean(activeSemiManualSession),
+      frameCount: activeSemiManualSession?.frameCount || 0,
+      tabId: activeSemiManualSession?.tab?.id || null,
+      shortcutLabel: activeSemiManualSession?.shortcutLabel || 'Alt+Shift+L',
+    });
+    return false;
+  }
+
+  if (message.type === MSG.SEMI_MANUAL_SNAP) {
+    snapNextSemiManualFrame()
+      .then((res) => reply(res))
+      .catch((err) => reply({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (message.type === MSG.SEMI_MANUAL_FINISH) {
+    finishSemiManualSession()
+      .then((res) => reply(res))
+      .catch((err) => reply({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (message.type === MSG.SEMI_MANUAL_CANCEL) {
+    cancelSemiManualSession()
+      .then((res) => reply(res))
+      .catch((err) => reply({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
   if (message.type === MSG.START_CAPTURE) {
-    if (activeCaptureRunning) {
+    if (activeCaptureRunning || activeSemiManualSession) {
       reply({ ok: false, error: 'Ya hay una captura en progreso.' });
       return false;
     }
@@ -1492,6 +1955,12 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   }
 });
 
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (activeSemiManualSession && activeSemiManualSession.tab?.id === tabId) {
+    cancelSemiManualSession().catch(() => {});
+  }
+});
+
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (command === 'capture-full-desk') {
     try {
@@ -1499,6 +1968,20 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
       await runCapture(tab, CAPTURE_MODES.FULL_DESK, settings, 50, { triggeredByShortcut: true });
     } catch (err) {
       console.warn('[FullCap] Error en atajo de captura:', err?.message || err);
+    }
+    return;
+  }
+
+  if (command === 'capture-semi-manual-side') {
+    try {
+      if (activeSemiManualSession) {
+        await snapNextSemiManualFrame();
+      } else {
+        const settings = await loadSettings();
+        await startSemiManualSession(tab, settings, 50, { triggeredByShortcut: true });
+      }
+    } catch (err) {
+      console.warn('[FullCap] Error en atajo semimanual:', err?.message || err);
     }
     return;
   }

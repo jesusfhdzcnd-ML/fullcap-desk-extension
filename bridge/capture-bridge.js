@@ -4,7 +4,7 @@
  */
 
 import { MSG } from '../shared/constants.js';
-import { updateCaptureScreenFrame } from '../shared/db.js';
+import { getSideFramesCaptureId, saveTile, updateCaptureScreenFrame } from '../shared/db.js';
 
 const params = new URLSearchParams(location.search);
 const captureId = params.get('captureId') || '';
@@ -112,7 +112,7 @@ async function acquireStreamById(streamId) {
   return { ok: true };
 }
 
-async function grabFrameToDb(targetCaptureId) {
+async function grabFrameToDb(targetCaptureId, { keepStream = false, sideFrameIndex = null } = {}) {
   if (!activeStream) {
     throw new Error('No hay transmisión de pantalla activa en el puente');
   }
@@ -199,11 +199,25 @@ async function grabFrameToDb(targetCaptureId) {
       );
     });
 
-    await updateCaptureScreenFrame(targetCaptureId || captureId, blob, canvas.width, canvas.height);
+    const destCaptureId = targetCaptureId || captureId;
+    if (typeof sideFrameIndex === 'number') {
+      await saveTile(getSideFramesCaptureId(destCaptureId), sideFrameIndex, {
+        blob,
+        width: canvas.width,
+        height: canvas.height,
+      });
+      if (sideFrameIndex === 0) {
+        await updateCaptureScreenFrame(destCaptureId, blob, canvas.width, canvas.height);
+      }
+    } else {
+      await updateCaptureScreenFrame(destCaptureId, blob, canvas.width, canvas.height);
+    }
     setStatus('Captura guardada correctamente.');
     return { ok: true, width: canvas.width, height: canvas.height };
   } finally {
-    stopActiveStream();
+    if (!keepStream) {
+      stopActiveStream();
+    }
   }
 }
 
@@ -264,7 +278,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === MSG.BRIDGE_SNAP_FRAME) {
     Promise.resolve()
-      .then(() => grabFrameToDb(message.captureId))
+      .then(() =>
+        grabFrameToDb(message.captureId, {
+          keepStream: Boolean(message.keepStream),
+          sideFrameIndex:
+            typeof message.sideFrameIndex === 'number' ? message.sideFrameIndex : null,
+        }),
+      )
       .then((res) => reply(res))
       .catch((err) => {
         const errMsg = err?.message || String(err);
@@ -272,6 +292,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         reply({ ok: false, error: errMsg });
       });
     return true;
+  }
+
+  if (message.type === MSG.BRIDGE_STOP_STREAM) {
+    stopActiveStream();
+    reply({ ok: true });
+    return false;
   }
 
   return false;

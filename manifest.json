@@ -52,6 +52,13 @@
         "mac": "Alt+Shift+C"
       },
       "description": "Abrir panel de comentarios estandarizados (Project Spark)"
+    },
+    "capture-semi-manual-side": {
+      "suggested_key": {
+        "default": "Alt+Shift+L",
+        "mac": "Alt+Shift+L"
+      },
+      "description": "Captura semimanual con panel lateral (Google Lens)"
     }
   }
 }

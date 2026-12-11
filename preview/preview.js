@@ -14,6 +14,7 @@ import {
   computeSplitCompositeLayout,
   computeTileContentBounds,
   computeTileDrawRect,
+  detectSidePanelScrollDelta,
   estimateViewportRect,
   findViewportInScreen,
   sampleMarginBackgroundColor,
@@ -347,6 +348,143 @@ async function stitchTilesToPageCanvas(tiles, pageInfo) {
     scrollbarPx: Math.round(scrollbarPx * preScale),
     wasPreScaled: preScale < 1,
   };
+}
+
+/**
+ * Cose los tramos capturados semimanualmente de un panel lateral (p. ej. Google Lens),
+ * eliminando cabeceras/pies fijos duplicados y empalmando por traslape visual pixel a pixel.
+ */
+async function stitchSideFramesToCanvas(sideFrames, sideRect) {
+  if (!sideFrames || sideFrames.length < 2 || !sideRect || sideRect.width < 16 || sideRect.height < 64) {
+    return null;
+  }
+
+  const sideW = Math.round(sideRect.width);
+  const sideH = Math.round(sideRect.height);
+  const bitmaps = [];
+  const rgbas = [];
+
+  try {
+    const cropTmp = createCanvas(sideW, sideH);
+    const cropCtx = cropTmp.getContext('2d', { willReadFrequently: true });
+
+    for (let i = 0; i < sideFrames.length; i++) {
+      const bmp = await createImageBitmap(sideFrames[i].blob);
+      bitmaps.push(bmp);
+      cropCtx.clearRect(0, 0, sideW, sideH);
+      cropCtx.drawImage(bmp, sideRect.x, sideRect.y, sideW, sideH, 0, 0, sideW, sideH);
+      rgbas.push(cropCtx.getImageData(0, 0, sideW, sideH).data);
+    }
+
+    let consensusTopH = 0;
+    let consensusBotH = 0;
+    let hasConsensus = false;
+    let lastDistinctIdx = 0;
+    let lastFooterIdx = 0;
+    const rawSlices = [];
+
+    for (let i = 1; i < sideFrames.length; i++) {
+      const delta = detectSidePanelScrollDelta(rgbas[lastDistinctIdx], rgbas[i], sideW, sideH);
+      if (delta.status === 'identical' || delta.newSliceH <= 0) {
+        continue;
+      }
+
+      if (!hasConsensus) {
+        consensusTopH = delta.staticTopH;
+        consensusBotH = delta.staticBotH;
+        hasConsensus = true;
+        const firstScrollEnd = Math.max(consensusTopH, sideH - consensusBotH);
+        const firstMiddleH = Math.max(0, firstScrollEnd - consensusTopH);
+        if (firstMiddleH > 0) {
+          rawSlices.push({ frameIdx: lastDistinctIdx, srcY: consensusTopH, height: firstMiddleH });
+        }
+      }
+
+      const scrollEnd = Math.max(consensusTopH, sideH - consensusBotH);
+      const clampedStart = Math.max(consensusTopH, Math.min(scrollEnd, delta.srcStartY));
+      const clampedH = Math.max(0, Math.min(delta.newSliceH, scrollEnd - clampedStart));
+      if (clampedH > 0) {
+        rawSlices.push({ frameIdx: i, srcY: clampedStart, height: clampedH });
+      }
+      lastDistinctIdx = i;
+      lastFooterIdx = i;
+    }
+
+    if (!hasConsensus || rawSlices.length === 0) {
+      return null;
+    }
+
+    const bodyH = rawSlices.reduce((acc, s) => acc + s.height, 0);
+    const totalRawH = consensusTopH + bodyH + consensusBotH;
+    if (totalRawH <= sideH + 4) {
+      return null;
+    }
+
+    const preScale = totalRawH > LIMITS.MAX_CANVAS_HEIGHT ? LIMITS.MAX_CANVAS_HEIGHT / totalRawH : 1;
+    const sideCanvas = createCanvas(sideW * preScale, totalRawH * preScale);
+    const sCtx = sideCanvas.getContext('2d');
+    sCtx.save();
+    sCtx.scale(preScale, preScale);
+
+    let dstY = 0;
+    if (consensusTopH > 0) {
+      sCtx.drawImage(
+        bitmaps[0],
+        sideRect.x,
+        sideRect.y,
+        sideW,
+        consensusTopH,
+        0,
+        dstY,
+        sideW,
+        consensusTopH,
+      );
+      dstY += consensusTopH;
+    }
+
+    for (const slice of rawSlices) {
+      if (slice.height <= 0) continue;
+      sCtx.drawImage(
+        bitmaps[slice.frameIdx],
+        sideRect.x,
+        sideRect.y + slice.srcY,
+        sideW,
+        slice.height,
+        0,
+        dstY,
+        sideW,
+        slice.height,
+      );
+      dstY += slice.height;
+    }
+
+    if (consensusBotH > 0) {
+      sCtx.drawImage(
+        bitmaps[lastFooterIdx],
+        sideRect.x,
+        sideRect.y + sideH - consensusBotH,
+        sideW,
+        consensusBotH,
+        0,
+        dstY,
+        sideW,
+        consensusBotH,
+      );
+    }
+
+    sCtx.restore();
+    return {
+      sideCanvas,
+      wasPreScaled: preScale < 1,
+      usedFrames: sideFrames.length,
+    };
+  } finally {
+    for (const bmp of bitmaps) {
+      try {
+        bmp.close();
+      } catch {}
+    }
+  }
 }
 
 function sampleCanvasRegionBackground(sourceImage, srcX, srcY, srcW, srcH) {
@@ -793,7 +931,12 @@ function updateMetaText() {
   const { meta, alignment, lastLayout, wasPreScaled, partner } = appState;
   const dims = `${previewCanvas.width} × ${previewCanvas.height} px`;
   const tilesTxt = meta?.tileCount ? `${meta.tileCount} bloques` : 'vista única';
-  const splitTxt = lastLayout?.isDualPane ? ' · vista dividida (2 paneles)' : '';
+  let splitTxt = '';
+  if (lastLayout?.isDualPane) {
+    splitTxt = partner?.meta?.semiManual
+      ? ` · panel lateral (${partner.meta.frameCount || meta?.semiManualSideCount || 2} tramos)`
+      : ' · vista dividida (2 paneles)';
+  }
   let alignTxt = 'solo página';
   if (alignment) {
     alignTxt =
@@ -956,7 +1099,7 @@ async function init() {
     return;
   }
 
-  const { meta, tiles, partnerTiles = [] } = record;
+  const { meta, tiles, partnerTiles = [], sideFrames = [] } = record;
   appState.meta = meta;
   pageTitleEl.textContent = meta.title || meta.url || 'Captura';
 
@@ -1070,6 +1213,37 @@ async function init() {
         }
       } catch (partnerErr) {
         console.warn('[FullCap Preview] No se pudo alinear el panel compañero de vista dividida:', partnerErr);
+      }
+    }
+
+    if (!appState.partner && sideFrames.length >= 2 && appState.screenBitmap && appState.vpRect) {
+      try {
+        const leftW = appState.vpRect.x;
+        const rightX = appState.vpRect.x + appState.vpRect.width;
+        const rightW = appState.screenBitmap.width - rightX;
+        if (Math.max(leftW, rightW) >= 100) {
+          const sideRect =
+            leftW >= rightW
+              ? { x: 0, y: appState.vpRect.y, width: leftW, height: appState.vpRect.height }
+              : { x: rightX, y: appState.vpRect.y, width: rightW, height: appState.vpRect.height };
+          const stitchedSide = await stitchSideFramesToCanvas(sideFrames, sideRect);
+          if (stitchedSide?.sideCanvas && stitchedSide.sideCanvas.height > sideRect.height) {
+            appState.partner = {
+              pageCanvas: stitchedSide.sideCanvas,
+              scrollbarPx: 0,
+              wasPreScaled: stitchedSide.wasPreScaled,
+              vpRect: sideRect,
+              alignment: { status: 'matched', mad: 0, method: 'semi-manual-side' },
+              meta: {
+                title: 'Panel lateral (semimanual)',
+                semiManual: true,
+                frameCount: stitchedSide.usedFrames,
+              },
+            };
+          }
+        }
+      } catch (sideErr) {
+        console.warn('[FullCap Preview] No se pudo coser el panel lateral semimanual:', sideErr);
       }
     }
   } else if (appState.screenBitmap) {

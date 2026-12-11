@@ -24,6 +24,13 @@ const shortcutTranslateKbdEl = document.getElementById('shortcutTranslateKbd');
 const btnFullDesk = document.getElementById('btnFullDesk');
 const btnPageOnly = document.getElementById('btnPageOnly');
 const btnVisibleDesk = document.getElementById('btnVisibleDesk');
+const btnSemiManualSide = document.getElementById('btnSemiManualSide');
+const semiManualShortcutBadgeEl = document.getElementById('semiManualShortcutBadge');
+const semiManualActiveBoxEl = document.getElementById('semiManualActiveBox');
+const semiManualCountBadgeEl = document.getElementById('semiManualCountBadge');
+const btnSemiManualSnap = document.getElementById('btnSemiManualSnap');
+const btnSemiManualFinish = document.getElementById('btnSemiManualFinish');
+const btnSemiManualCancel = document.getElementById('btnSemiManualCancel');
 
 const translateStatusEl = document.getElementById('translateStatus');
 const btnTranslateEn = document.getElementById('btnTranslateEn');
@@ -312,10 +319,11 @@ async function handleWarmLocalTranslator() {
 async function init() {
   populateLanguageSelect();
 
-  if (shortcutBadgeEl || shortcutTranslateKbdEl || commentShortcutBadgeEl) {
+  if (shortcutBadgeEl || shortcutTranslateKbdEl || commentShortcutBadgeEl || semiManualShortcutBadgeEl) {
     const isMac = /Mac/i.test(navigator.platform || navigator.userAgent || '');
     let shortcutText = isMac ? '⌥⇧S' : 'Alt+Shift+S';
     let commentShortcutText = isMac ? '⌥⇧C' : 'Alt+Shift+C';
+    let semiManualShortcutText = isMac ? '⌥⇧L' : 'Alt+Shift+L';
     try {
       const commands = await chrome.commands?.getAll?.();
       const cmd = commands?.find((c) => c.name === 'capture-full-desk');
@@ -326,12 +334,17 @@ async function init() {
       if (commentCmd?.shortcut) {
         commentShortcutText = commentCmd.shortcut;
       }
+      const semiCmd = commands?.find((c) => c.name === 'capture-semi-manual-side');
+      if (semiCmd?.shortcut) {
+        semiManualShortcutText = semiCmd.shortcut;
+      }
     } catch {
       // mantener respaldo según plataforma
     }
     if (shortcutBadgeEl) shortcutBadgeEl.textContent = shortcutText;
     if (shortcutTranslateKbdEl) shortcutTranslateKbdEl.textContent = shortcutText;
     if (commentShortcutBadgeEl) commentShortcutBadgeEl.textContent = commentShortcutText;
+    if (semiManualShortcutBadgeEl) semiManualShortcutBadgeEl.textContent = semiManualShortcutText;
   }
 
   const stored = await chrome.storage.local.get([
@@ -383,10 +396,12 @@ async function init() {
     isTabRestricted = isRestrictedUrl(currentTab.url);
     restrictedWarnEl.classList.toggle('hidden', !isTabRestricted);
     btnPageOnly.disabled = isTabRestricted;
+    if (btnSemiManualSide) btnSemiManualSide.disabled = isTabRestricted;
     if (btnOpenCommentPanel) btnOpenCommentPanel.disabled = isTabRestricted;
   } else {
     tabTitleEl.textContent = 'Sin pestaña activa';
     isTabRestricted = true;
+    if (btnSemiManualSide) btnSemiManualSide.disabled = true;
     if (btnOpenCommentPanel) btnOpenCommentPanel.disabled = true;
   }
 
@@ -394,7 +409,22 @@ async function init() {
     refreshTranslationState(),
     refreshExpanderState(),
     refreshLocalTranslatorButton(),
+    refreshSemiManualStatus(),
   ]);
+}
+
+async function refreshSemiManualStatus() {
+  if (!semiManualActiveBoxEl) return;
+  try {
+    const status = await chrome.runtime.sendMessage({ type: MSG.SEMI_MANUAL_STATUS });
+    const active = Boolean(status?.active);
+    semiManualActiveBoxEl.classList.toggle('hidden', !active);
+    if (active && semiManualCountBadgeEl) {
+      semiManualCountBadgeEl.textContent = `Tramo ${status.frameCount || 1}`;
+    }
+  } catch {
+    semiManualActiveBoxEl.classList.add('hidden');
+  }
 }
 
 async function translateToLang(targetLang, triggerBtn) {
@@ -485,6 +515,7 @@ async function triggerCapture(mode) {
   btnFullDesk.disabled = true;
   btnPageOnly.disabled = true;
   btnVisibleDesk.disabled = true;
+  if (btnSemiManualSide) btnSemiManualSide.disabled = true;
 
   try {
     const settings = await saveFormSettings();
@@ -503,6 +534,7 @@ async function triggerCapture(mode) {
     btnFullDesk.disabled = false;
     btnPageOnly.disabled = isTabRestricted;
     btnVisibleDesk.disabled = false;
+    if (btnSemiManualSide) btnSemiManualSide.disabled = isTabRestricted;
   }
 }
 
@@ -559,6 +591,25 @@ btnOpenCommentPanel?.addEventListener('click', handleOpenCommentPanel);
 btnFullDesk.addEventListener('click', () => triggerCapture(CAPTURE_MODES.FULL_DESK));
 btnPageOnly.addEventListener('click', () => triggerCapture(CAPTURE_MODES.PAGE_ONLY));
 btnVisibleDesk.addEventListener('click', () => triggerCapture(CAPTURE_MODES.VISIBLE_DESK));
+btnSemiManualSide?.addEventListener('click', () => triggerCapture(CAPTURE_MODES.SEMI_MANUAL_SIDE));
+btnSemiManualSnap?.addEventListener('click', async () => {
+  setCaptureError('');
+  try {
+    const res = await chrome.runtime.sendMessage({ type: MSG.SEMI_MANUAL_SNAP });
+    if (!res?.ok) throw new Error(res?.error || 'No se pudo capturar el tramo');
+    await refreshSemiManualStatus();
+  } catch (err) {
+    setCaptureError(err?.message || 'Error capturando tramo');
+  }
+});
+btnSemiManualFinish?.addEventListener('click', async () => {
+  chrome.runtime.sendMessage({ type: MSG.SEMI_MANUAL_FINISH }).catch(() => {});
+  window.close();
+});
+btnSemiManualCancel?.addEventListener('click', async () => {
+  chrome.runtime.sendMessage({ type: MSG.SEMI_MANUAL_CANCEL }).catch(() => {});
+  window.close();
+});
 
 init().catch((err) => {
   console.error('[FullCap Popup]', err);
