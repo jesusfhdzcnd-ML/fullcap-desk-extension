@@ -779,3 +779,237 @@ export function computeTileContentBounds({
     contentViewportHeightCss: Math.max(1, safeVpH - safeCssH),
   };
 }
+
+/**
+ * Muestrea el color de fondo dominante (moda cuantizada) de un margen o panel lateral
+ * priorizando bordes y parte inferior para no contaminarse con tarjetas o imágenes centrales.
+ */
+export function sampleMarginBackgroundColor(rgba, imgW, imgH, { x = 0, y = 0, w = imgW, h = imgH } = {}) {
+  const fallback = { r: 31, g: 31, b: 31, css: 'rgb(31, 31, 31)' };
+  if (!rgba || !rgba.length || imgW <= 0 || imgH <= 0) return fallback;
+
+  const sx = clamp(Math.floor(x || 0), 0, imgW - 1);
+  const sy = clamp(Math.floor(y || 0), 0, imgH - 1);
+  const sw = clamp(Math.floor(w ?? imgW), 0, imgW - sx);
+  const sh = clamp(Math.floor(h ?? imgH), 0, imgH - sy);
+  if (sw <= 0 || sh <= 0) return fallback;
+
+  const edgePx = Math.min(6, Math.max(1, Math.floor(sw * 0.15)));
+  const bottomStart = Math.max(0, sh - 8);
+  const stepX = Math.max(1, Math.floor(sw / 48));
+  const stepY = Math.max(1, Math.floor(sh / 64));
+
+  const buckets = new Map();
+  const recordPixel = (px, py) => {
+    const idx = (py * imgW + px) * 4;
+    if (idx + 3 >= rgba.length || rgba[idx + 3] < 20) return;
+    const r = rgba[idx];
+    const g = rgba[idx + 1];
+    const b = rgba[idx + 2];
+    const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+    let entry = buckets.get(key);
+    if (!entry) {
+      entry = { count: 0, rSum: 0, gSum: 0, bSum: 0 };
+      buckets.set(key, entry);
+    }
+    entry.count++;
+    entry.rSum += r;
+    entry.gSum += g;
+    entry.bSum += b;
+  };
+
+  for (let dy = 0; dy < sh; dy += stepY) {
+    const py = sy + dy;
+    for (let dx = 0; dx < sw; dx++) {
+      if (dx < edgePx || dx >= sw - edgePx || dy >= bottomStart) {
+        recordPixel(sx + dx, py);
+      } else if (dx === edgePx) {
+        dx = Math.max(edgePx, sw - edgePx - 1);
+      }
+    }
+  }
+
+  // Asegurar muestreo fino de las últimas 8 filas horizontales completas
+  for (let dy = bottomStart; dy < sh; dy += 2) {
+    const py = sy + dy;
+    for (let dx = 0; dx < sw; dx += stepX) {
+      recordPixel(sx + dx, py);
+    }
+  }
+
+  let best = null;
+  for (const entry of buckets.values()) {
+    if (!best || entry.count > best.count) {
+      best = entry;
+    }
+  }
+  if (!best || best.count === 0) return fallback;
+
+  const r = clamp(Math.round(best.rSum / best.count), 0, 255);
+  const g = clamp(Math.round(best.gSum / best.count), 0, 255);
+  const b = clamp(Math.round(best.bSum / best.count), 0, 255);
+  return { r, g, b, css: `rgb(${r}, ${g}, ${b})` };
+}
+
+/**
+ * Encuentra la pestaña compañera en Chrome Vista Dividida (Split View) si es capturable.
+ */
+export function findSplitViewPartnerTab(activeTab, windowTabs, splitViewIdNone = -1) {
+  if (
+    !activeTab ||
+    typeof activeTab.splitViewId !== 'number' ||
+    activeTab.splitViewId === splitViewIdNone ||
+    activeTab.splitViewId < 0
+  ) {
+    return null;
+  }
+  if (!Array.isArray(windowTabs)) return null;
+
+  for (const t of windowTabs) {
+    if (!t || t.id === activeTab.id) continue;
+    if (t.splitViewId !== activeTab.splitViewId) continue;
+    if (isRestrictedUrl(t.url)) continue;
+    return t;
+  }
+  return null;
+}
+
+/**
+ * Calcula la geometría de composición para capturar simultáneamente 2 paneles en Vista Dividida.
+ * Devuelve null si los rectángulos se traslapan o no son válidos.
+ */
+export function computeSplitCompositeLayout({
+  screenW,
+  screenH,
+  primary,
+  partner,
+  includeHudbar = true,
+  includeTaskbar = true,
+  cropToWindow = false,
+  topAdjustPx = 0,
+  bottomAdjustPx = 0,
+  maxHeight = 32000,
+  maxPixels = 200_000_000,
+}) {
+  if (!primary?.vpRect || !partner?.vpRect) return null;
+  const r1 = primary.vpRect;
+  const r2 = partner.vpRect;
+  if (r1.width < 40 || r1.height < 40 || r2.width < 40 || r2.height < 40) return null;
+
+  const clampRect = (r) => {
+    const x = clamp(Math.round(r.x), 0, Math.max(0, screenW - 1));
+    const y = clamp(Math.round(r.y), 0, Math.max(0, screenH - 1));
+    const width = clamp(Math.round(r.width), 1, Math.max(1, screenW - x));
+    const height = clamp(Math.round(r.height), 1, Math.max(1, screenH - y));
+    return { x, y, width, height };
+  };
+
+  const p1 = clampRect(r1);
+  const p2 = clampRect(r2);
+  if (p1.width < 40 || p1.height < 40 || p2.width < 40 || p2.height < 40) return null;
+
+  const overlapX = Math.min(p1.x + p1.width, p2.x + p2.width) - Math.max(p1.x, p2.x);
+  if (overlapX >= 8) return null;
+
+  const effVpY = clamp(Math.min(p1.y, p2.y) + topAdjustPx, 0, screenH);
+  const effBottomStartY = clamp(
+    Math.max(p1.y + p1.height, p2.y + p2.height) + bottomAdjustPx,
+    effVpY,
+    screenH,
+  );
+  const middleSrcH = Math.max(0, effBottomStartY - effVpY);
+
+  const primaryPageH = Math.max(1, Math.round(primary.pageH || p1.height));
+  const partnerPageH = Math.max(1, Math.round(partner.pageH || p2.height));
+  const primaryTopPad = Math.max(0, p1.y - effVpY);
+  const partnerTopPad = Math.max(0, p2.y - effVpY);
+  const compositeMiddleH = Math.max(
+    1,
+    primaryTopPad + primaryPageH,
+    partnerTopPad + partnerPageH,
+  );
+
+  const hudHeight = includeHudbar ? effVpY : 0;
+  const taskbarHeight = includeTaskbar ? Math.max(0, screenH - effBottomStartY) : 0;
+
+  const unionLeft = Math.min(p1.x, p2.x);
+  const unionRight = Math.max(p1.x + p1.width, p2.x + p2.width);
+  const cropX = cropToWindow ? unionLeft : 0;
+  const cropRight = cropToWindow ? unionRight : screenW;
+  const outRawW = Math.max(1, cropRight - cropX);
+  const outRawH = Math.max(1, hudHeight + compositeMiddleH + taskbarHeight);
+
+  const scaleH = outRawH > maxHeight ? maxHeight / outRawH : 1;
+  const scaleP = outRawW * outRawH > maxPixels ? Math.sqrt(maxPixels / (outRawW * outRawH)) : 1;
+  const outputScale = Math.min(1, scaleH, scaleP);
+
+  const outW = outputScale < 1 ? Math.max(1, Math.floor(outRawW * outputScale)) : outRawW;
+  let outH = outputScale < 1 ? Math.max(1, Math.floor(outRawH * outputScale)) : outRawH;
+  if (outW * outH > maxPixels) {
+    outH = Math.max(1, Math.floor(maxPixels / outW));
+  }
+
+  const ordered = [p1, p2].sort((a, b) => a.x - b.x);
+  const leftPaneRect = ordered[0];
+  const rightPaneRect = ordered[1];
+  const rawStrips = [
+    { srcX: 0, width: leftPaneRect.x, borderSide: 'right' },
+    {
+      srcX: leftPaneRect.x + leftPaneRect.width,
+      width: Math.max(0, rightPaneRect.x - (leftPaneRect.x + leftPaneRect.width)),
+      borderSide: 'both',
+    },
+    {
+      srcX: rightPaneRect.x + rightPaneRect.width,
+      width: Math.max(0, screenW - (rightPaneRect.x + rightPaneRect.width)),
+      borderSide: 'left',
+    },
+  ];
+
+  const marginStrips = [];
+  for (const s of rawStrips) {
+    const start = Math.max(cropX, s.srcX);
+    const end = Math.min(cropRight, s.srcX + s.width);
+    const w = end - start;
+    if (w > 0) {
+      marginStrips.push({
+        srcX: start,
+        drawX: start - cropX,
+        width: w,
+        borderSide: s.borderSide,
+      });
+    }
+  }
+
+  const buildPaneLayout = (vpRect, topPad, pageH, scrollbarPx) => ({
+    vpRect,
+    topPad,
+    drawX: vpRect.x - cropX,
+    drawY: hudHeight + topPad,
+    drawW: vpRect.width,
+    drawH: pageH,
+    bottomFillY: hudHeight + topPad + pageH,
+    bottomFillH: Math.max(0, compositeMiddleH - (topPad + pageH)),
+    scrollbarPx: clamp(scrollbarPx || 0, 0, Math.max(0, vpRect.width - 1)),
+  });
+
+  return {
+    effVpY,
+    effBottomStartY,
+    middleSrcH,
+    hudHeight,
+    taskbarHeight,
+    cropX,
+    compositeMiddleH,
+    taskbarDrawY: hudHeight + compositeMiddleH,
+    marginStrips,
+    primary: buildPaneLayout(p1, primaryTopPad, primaryPageH, primary.scrollbarPx),
+    partner: buildPaneLayout(p2, partnerTopPad, partnerPageH, partner.scrollbarPx),
+    outRawW,
+    outRawH,
+    outW,
+    outH,
+    outputScale,
+    wasDownscaled: outputScale < 1,
+  };
+}

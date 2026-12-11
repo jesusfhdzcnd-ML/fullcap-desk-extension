@@ -8,6 +8,10 @@ const DB_VERSION = 1;
 const STORE_CAPTURES = 'captures';
 const STORE_TILES = 'tiles';
 
+export function getPartnerCaptureId(captureId) {
+  return `${captureId}__partner`;
+}
+
 /**
  * Envuelve una IDBRequest en una Promesa.
  * @template T
@@ -146,9 +150,13 @@ export async function getCapture(captureId) {
     }
     const index = tx.objectStore(STORE_TILES).index('captureId');
     const tiles = await reqToPromise(index.getAll(IDBKeyRange.only(captureId)));
+    const partnerTiles = meta.partnerPane
+      ? await reqToPromise(index.getAll(IDBKeyRange.only(getPartnerCaptureId(captureId))))
+      : [];
     await txDone(tx);
     tiles.sort((a, b) => a.index - b.index);
-    return { meta, tiles };
+    partnerTiles.sort((a, b) => a.index - b.index);
+    return { meta, tiles, partnerTiles };
   } finally {
     db.close();
   }
@@ -167,6 +175,12 @@ export async function deleteCapture(captureId) {
     const tileStore = tx.objectStore(STORE_TILES);
     const keys = await reqToPromise(tileStore.index('captureId').getAllKeys(IDBKeyRange.only(captureId)));
     for (const key of keys) {
+      tileStore.delete(key);
+    }
+    const partnerKeys = await reqToPromise(
+      tileStore.index('captureId').getAllKeys(IDBKeyRange.only(getPartnerCaptureId(captureId))),
+    );
+    for (const key of partnerKeys) {
       tileStore.delete(key);
     }
     await txDone(tx);

@@ -11,10 +11,12 @@ import { CAPTURE_MODES, DEFAULTS, LIMITS } from '../shared/constants.js';
 import { getCapture } from '../shared/db.js';
 import {
   computeCompositeLayout,
+  computeSplitCompositeLayout,
   computeTileContentBounds,
   computeTileDrawRect,
   estimateViewportRect,
   findViewportInScreen,
+  sampleMarginBackgroundColor,
 } from '../shared/geometry.js';
 import { buildSinglePagePdfFromJpeg } from '../shared/pdf-exporter.js';
 
@@ -61,6 +63,7 @@ const appState = {
   alignment: null,
   scrollbarPx: 0,
   wasPreScaled: false,
+  partner: null,
   zoomMode: 'fit',
   zoomScale: 1,
   lastLayout: null,
@@ -346,7 +349,28 @@ async function stitchTilesToPageCanvas(tiles, pageInfo) {
   };
 }
 
-function drawVerticalMargin(ctx, screenBitmap, srcX, srcW, srcVpY, middleSrcH, dstX, dstY, dstH) {
+function sampleCanvasRegionBackground(sourceImage, srcX, srcY, srcW, srcH) {
+  const safeW = Math.max(1, Math.min(160, Math.round(srcW || 1)));
+  const safeH = Math.max(1, Math.min(160, Math.round(srcH || 1)));
+  const tmp = createCanvas(safeW, safeH);
+  const tCtx = tmp.getContext('2d', { willReadFrequently: true });
+  tCtx.drawImage(sourceImage, srcX, srcY, Math.max(1, srcW), Math.max(1, srcH), 0, 0, safeW, safeH);
+  const rgba = tCtx.getImageData(0, 0, safeW, safeH).data;
+  return sampleMarginBackgroundColor(rgba, safeW, safeH);
+}
+
+function drawVerticalMargin(
+  ctx,
+  screenBitmap,
+  srcX,
+  srcW,
+  srcVpY,
+  middleSrcH,
+  dstX,
+  dstY,
+  dstH,
+  { borderSide = 'none' } = {},
+) {
   if (srcW <= 0 || middleSrcH <= 0 || dstH <= 0) return;
 
   if (dstH <= middleSrcH) {
@@ -354,36 +378,97 @@ function drawVerticalMargin(ctx, screenBitmap, srcX, srcW, srcVpY, middleSrcH, d
     return;
   }
 
-  const topSliceH = Math.floor(middleSrcH * 0.45);
-  const botSliceH = Math.floor(middleSrcH * 0.35);
-  const midSrcH = Math.max(1, middleSrcH - topSliceH - botSliceH);
-  const midDstH = Math.max(0, dstH - topSliceH - botSliceH);
+  // Dibujar todo el panel/margen visible a escala 1:1 sin ningún estiramiento vertical
+  ctx.drawImage(screenBitmap, srcX, srcVpY, srcW, middleSrcH, dstX, dstY, srcW, middleSrcH);
 
-  ctx.drawImage(screenBitmap, srcX, srcVpY, srcW, topSliceH, dstX, dstY, srcW, topSliceH);
-  if (midDstH > 0) {
+  // Rellenar la extensión inferior con el color de fondo dominante limpio
+  const fillY = dstY + middleSrcH;
+  const fillH = dstH - middleSrcH;
+  const bg = sampleCanvasRegionBackground(screenBitmap, srcX, srcVpY, srcW, middleSrcH);
+  ctx.fillStyle = bg.css;
+  ctx.fillRect(dstX, fillY, srcW, fillH);
+
+  // Prolongar el borde divisor de 1px junto al viewport principal para mantener limpia la separación
+  if (srcW >= 4 && borderSide !== 'none') {
+    const sampleY = srcVpY + Math.floor(middleSrcH * 0.5);
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    if (borderSide === 'right' || borderSide === 'both') {
+      ctx.drawImage(screenBitmap, srcX + srcW - 1, sampleY, 1, 1, dstX + srcW - 1, fillY, 1, fillH);
+    }
+    if (borderSide === 'left' || borderSide === 'both') {
+      ctx.drawImage(screenBitmap, srcX, sampleY, 1, 1, dstX, fillY, 1, fillH);
+    }
+    ctx.restore();
+  }
+}
+
+function drawPaneCanvas(
+  ctx,
+  {
+    pageCanvas,
+    scrollbarPx,
+    pageToScreenRatio,
+    drawX,
+    drawY,
+    drawW,
+    drawH,
+    screenBitmap,
+    screenVpX,
+    screenVpY,
+    screenVpH,
+    mode,
+    viewportWidth,
+  },
+) {
+  const sbW = scrollbarPx > 0 ? Math.max(1, Math.round(scrollbarPx * pageToScreenRatio)) : 0;
+  const sbSrcX = screenVpX + drawW - sbW;
+  const useScreenScrollbar =
+    scrollbarPx > 0 &&
+    mode === CAPTURE_MODES.FULL_DESK &&
+    sbSrcX >= 0 &&
+    sbSrcX + sbW <= screenBitmap.width &&
+    screenVpH > 16;
+
+  if (useScreenScrollbar) {
     ctx.drawImage(
+      pageCanvas,
+      0,
+      0,
+      Math.max(1, pageCanvas.width - scrollbarPx),
+      pageCanvas.height,
+      drawX,
+      drawY,
+      Math.max(1, drawW - sbW),
+      drawH,
+    );
+    ctx.save();
+    ctx.translate(0, drawY);
+    paintCleanScrollbarStrip(
+      ctx,
       screenBitmap,
-      srcX,
-      srcVpY + topSliceH,
-      srcW,
-      midSrcH,
-      dstX,
-      dstY + topSliceH,
-      srcW,
-      midDstH,
+      sbSrcX,
+      screenVpY,
+      sbW,
+      screenVpH,
+      drawX + drawW - sbW,
+      drawH,
+      drawW / Math.max(1, viewportWidth || drawW),
+    );
+    ctx.restore();
+  } else {
+    ctx.drawImage(
+      pageCanvas,
+      0,
+      0,
+      pageCanvas.width,
+      pageCanvas.height,
+      drawX,
+      drawY,
+      drawW,
+      drawH,
     );
   }
-  ctx.drawImage(
-    screenBitmap,
-    srcX,
-    srcVpY + topSliceH + midSrcH,
-    srcW,
-    botSliceH,
-    dstX,
-    dstY + topSliceH + midDstH,
-    srcW,
-    botSliceH,
-  );
 }
 
 function applyCanvasZoom() {
@@ -444,6 +529,157 @@ function renderComposite() {
   const includeTaskbar = Boolean(chkTaskbar.checked);
   const cropToWindow = Boolean(chkCropWindow.checked);
 
+  // Modo dual-pane (Chrome Vista Dividida con 2 pestañas web capturadas)
+  if (appState.partner?.pageCanvas && appState.partner?.vpRect) {
+    const partner = appState.partner;
+    const primaryRatio = vpRect.width / Math.max(1, pageCanvas.width);
+    const scaledPrimaryH = Math.max(1, Math.round(pageCanvas.height * primaryRatio));
+    const partnerRatio = partner.vpRect.width / Math.max(1, partner.pageCanvas.width);
+    const scaledPartnerH = Math.max(1, Math.round(partner.pageCanvas.height * partnerRatio));
+
+    const splitLayout = computeSplitCompositeLayout({
+      screenW: screenBitmap.width,
+      screenH: screenBitmap.height,
+      primary: {
+        vpRect,
+        pageH: scaledPrimaryH,
+        scrollbarPx: Math.round(scrollbarPx * primaryRatio),
+      },
+      partner: {
+        vpRect: partner.vpRect,
+        pageH: scaledPartnerH,
+        scrollbarPx: Math.round((partner.scrollbarPx || 0) * partnerRatio),
+      },
+      includeHudbar,
+      includeTaskbar,
+      cropToWindow,
+      topAdjustPx,
+      bottomAdjustPx,
+      maxHeight: LIMITS.MAX_CANVAS_HEIGHT,
+      maxPixels: LIMITS.MAX_CANVAS_PIXELS,
+    });
+
+    if (splitLayout) {
+      previewCanvas.width = splitLayout.outW;
+      previewCanvas.height = splitLayout.outH;
+      ctx.clearRect(0, 0, splitLayout.outW, splitLayout.outH);
+      ctx.save();
+      ctx.scale(splitLayout.outputScale, splitLayout.outputScale);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+
+      if (includeHudbar && splitLayout.hudHeight > 0) {
+        ctx.drawImage(
+          screenBitmap,
+          splitLayout.cropX,
+          0,
+          splitLayout.outRawW,
+          splitLayout.hudHeight,
+          0,
+          0,
+          splitLayout.outRawW,
+          splitLayout.hudHeight,
+        );
+      }
+
+      for (const strip of splitLayout.marginStrips) {
+        drawVerticalMargin(
+          ctx,
+          screenBitmap,
+          strip.srcX,
+          strip.width,
+          splitLayout.effVpY,
+          splitLayout.middleSrcH,
+          strip.drawX,
+          splitLayout.hudHeight,
+          splitLayout.compositeMiddleH,
+          { borderSide: strip.borderSide },
+        );
+      }
+
+      const paneEntries = [
+        {
+          paneLayout: splitLayout.primary,
+          canvas: pageCanvas,
+          sbPx: scrollbarPx,
+          ratio: primaryRatio,
+          vpWidthCss: meta.pageInfo?.viewportWidth || vpRect.width,
+        },
+        {
+          paneLayout: splitLayout.partner,
+          canvas: partner.pageCanvas,
+          sbPx: partner.scrollbarPx || 0,
+          ratio: partnerRatio,
+          vpWidthCss: partner.meta?.pageInfo?.viewportWidth || partner.vpRect.width,
+        },
+      ];
+
+      for (const item of paneEntries) {
+        const pl = item.paneLayout;
+        if (pl.topPad > 0) {
+          ctx.drawImage(
+            screenBitmap,
+            pl.vpRect.x,
+            splitLayout.effVpY,
+            pl.vpRect.width,
+            pl.topPad,
+            pl.drawX,
+            splitLayout.hudHeight,
+            pl.vpRect.width,
+            pl.topPad,
+          );
+        }
+        drawPaneCanvas(ctx, {
+          pageCanvas: item.canvas,
+          scrollbarPx: item.sbPx,
+          pageToScreenRatio: item.ratio,
+          drawX: pl.drawX,
+          drawY: pl.drawY,
+          drawW: pl.drawW,
+          drawH: pl.drawH,
+          screenBitmap,
+          screenVpX: pl.vpRect.x,
+          screenVpY: pl.vpRect.y,
+          screenVpH: pl.vpRect.height,
+          mode: meta.mode,
+          viewportWidth: item.vpWidthCss,
+        });
+        if (pl.bottomFillH > 0) {
+          const sampleH = Math.min(24, item.canvas.height);
+          const bg = sampleCanvasRegionBackground(
+            item.canvas,
+            0,
+            Math.max(0, item.canvas.height - sampleH),
+            item.canvas.width,
+            sampleH,
+          );
+          ctx.fillStyle = bg.css;
+          ctx.fillRect(pl.drawX, pl.bottomFillY, pl.drawW, pl.bottomFillH);
+        }
+      }
+
+      if (includeTaskbar && splitLayout.taskbarHeight > 0) {
+        ctx.drawImage(
+          screenBitmap,
+          splitLayout.cropX,
+          splitLayout.effBottomStartY,
+          splitLayout.outRawW,
+          splitLayout.taskbarHeight,
+          0,
+          splitLayout.taskbarDrawY,
+          splitLayout.outRawW,
+          splitLayout.taskbarHeight,
+        );
+      }
+
+      ctx.restore();
+      appState.lastLayout = { ...splitLayout, isDualPane: true };
+      updateMetaText();
+      applyCanvasZoom();
+      return;
+    }
+  }
+
   // Escalar altura de página proporcionalmente si pageCanvas difiere en ancho respecto a vpRect.width
   const pageToScreenRatio = vpRect.width / Math.max(1, pageCanvas.width);
   const scaledPageH = Math.max(1, Math.round(pageCanvas.height * pageToScreenRatio));
@@ -487,7 +723,7 @@ function renderComposite() {
     );
   }
 
-  // 2. Márgenes laterales sin distorsión
+  // 2. Márgenes laterales / paneles secundarios a escala 1:1 sin distorsión
   if (!cropToWindow) {
     drawVerticalMargin(
       ctx,
@@ -499,6 +735,7 @@ function renderComposite() {
       0,
       layout.pageDrawY,
       scaledPageH,
+      { borderSide: 'right' },
     );
     drawVerticalMargin(
       ctx,
@@ -510,58 +747,26 @@ function renderComposite() {
       layout.rightMargin.x,
       layout.pageDrawY,
       scaledPageH,
+      { borderSide: 'left' },
     );
   }
 
   // 3. Página web completa (con pista de barra de desplazamiento limpia si aplica)
-  const sbW = scrollbarPx > 0 ? Math.max(1, Math.round(scrollbarPx * pageToScreenRatio)) : 0;
-  const sbSrcX = layout.effVpX + layout.effVpW - sbW;
-  const useScreenScrollbar =
-    scrollbarPx > 0 &&
-    meta.mode === CAPTURE_MODES.FULL_DESK &&
-    sbSrcX >= 0 &&
-    sbSrcX + sbW <= screenBitmap.width &&
-    layout.middleSrcH > 16;
-
-  if (useScreenScrollbar) {
-    ctx.drawImage(
-      pageCanvas,
-      0,
-      0,
-      pageCanvas.width - scrollbarPx,
-      pageCanvas.height,
-      layout.pageDrawX,
-      layout.pageDrawY,
-      layout.pageDrawW - sbW,
-      scaledPageH,
-    );
-    ctx.save();
-    ctx.translate(0, layout.pageDrawY);
-    paintCleanScrollbarStrip(
-      ctx,
-      screenBitmap,
-      sbSrcX,
-      layout.effVpY,
-      sbW,
-      layout.middleSrcH,
-      layout.pageDrawX + layout.pageDrawW - sbW,
-      scaledPageH,
-      vpRect.width / Math.max(1, meta.pageInfo?.viewportWidth || vpRect.width),
-    );
-    ctx.restore();
-  } else {
-    ctx.drawImage(
-      pageCanvas,
-      0,
-      0,
-      pageCanvas.width,
-      pageCanvas.height,
-      layout.pageDrawX,
-      layout.pageDrawY,
-      layout.pageDrawW,
-      scaledPageH,
-    );
-  }
+  drawPaneCanvas(ctx, {
+    pageCanvas,
+    scrollbarPx,
+    pageToScreenRatio,
+    drawX: layout.pageDrawX,
+    drawY: layout.pageDrawY,
+    drawW: layout.pageDrawW,
+    drawH: scaledPageH,
+    screenBitmap,
+    screenVpX: layout.effVpX,
+    screenVpY: layout.effVpY,
+    screenVpH: layout.middleSrcH,
+    mode: meta.mode,
+    viewportWidth: meta.pageInfo?.viewportWidth || vpRect.width,
+  });
 
   // 4. Barra de tareas inferior (Windows / Dock macOS)
   if (includeTaskbar && layout.taskbarHeight > 0) {
@@ -585,9 +790,10 @@ function renderComposite() {
 }
 
 function updateMetaText() {
-  const { meta, alignment, lastLayout, wasPreScaled } = appState;
+  const { meta, alignment, lastLayout, wasPreScaled, partner } = appState;
   const dims = `${previewCanvas.width} × ${previewCanvas.height} px`;
   const tilesTxt = meta?.tileCount ? `${meta.tileCount} bloques` : 'vista única';
+  const splitTxt = lastLayout?.isDualPane ? ' · vista dividida (2 paneles)' : '';
   let alignTxt = 'solo página';
   if (alignment) {
     alignTxt =
@@ -597,8 +803,11 @@ function updateMetaText() {
           ? 'monitor no coincidente'
           : 'estimación geométrica';
   }
-  const scaleTxt = lastLayout?.wasDownscaled || wasPreScaled ? ' · reescalada al límite seguro' : '';
-  metaInfoEl.textContent = `${dims} · ${tilesTxt} · ${alignTxt}${scaleTxt}`;
+  const scaleTxt =
+    lastLayout?.wasDownscaled || wasPreScaled || partner?.wasPreScaled
+      ? ' · reescalada al límite seguro'
+      : '';
+  metaInfoEl.textContent = `${dims} · ${tilesTxt}${splitTxt} · ${alignTxt}${scaleTxt}`;
 }
 
 function sanitizeFilename(title, ext) {
@@ -747,7 +956,7 @@ async function init() {
     return;
   }
 
-  const { meta, tiles } = record;
+  const { meta, tiles, partnerTiles = [] } = record;
   appState.meta = meta;
   pageTitleEl.textContent = meta.title || meta.url || 'Captura';
 
@@ -762,6 +971,7 @@ async function init() {
   if (meta.screenFrameBlob) {
     appState.screenBitmap = await createImageBitmap(meta.screenFrameBlob);
   }
+  const cachedScreenRgba = appState.screenBitmap ? getRgbaPixels(appState.screenBitmap) : null;
 
   if (tiles.length > 0) {
     const stitched = await stitchTilesToPageCanvas(tiles, meta.pageInfo);
@@ -769,7 +979,7 @@ async function init() {
     appState.scrollbarPx = stitched.scrollbarPx;
     appState.wasPreScaled = stitched.wasPreScaled;
 
-    if (appState.screenBitmap) {
+    if (appState.screenBitmap && cachedScreenRgba) {
       const estimate = estimateViewportRect({
         screenW: appState.screenBitmap.width,
         screenH: appState.screenBitmap.height,
@@ -783,11 +993,10 @@ async function init() {
         metrics: meta.pageInfo?.metrics,
       });
 
-      const screenRgba = getRgbaPixels(appState.screenBitmap);
       const vpRgba = getRgbaPixels(stitched.vp0Canvas, estimate.width, estimate.height);
 
       const aligned = findViewportInScreen({
-        screenRgba,
+        screenRgba: cachedScreenRgba,
         screenW: appState.screenBitmap.width,
         screenH: appState.screenBitmap.height,
         vpRgba,
@@ -804,6 +1013,64 @@ async function init() {
         height: aligned.height,
       };
       appState.alignment = aligned;
+    }
+
+    if (meta.partnerPane && partnerTiles.length > 0 && appState.screenBitmap && cachedScreenRgba && appState.vpRect) {
+      try {
+        const partnerInfo = meta.partnerPane.pageInfo;
+        const partnerStitched = await stitchTilesToPageCanvas(partnerTiles, partnerInfo);
+        const partnerEst = estimateViewportRect({
+          screenW: appState.screenBitmap.width,
+          screenH: appState.screenBitmap.height,
+          viewportW: partnerInfo?.viewportWidth || partnerStitched.vp0Canvas.width,
+          viewportH: partnerInfo?.viewportHeight || partnerStitched.vp0Canvas.height,
+          tileW: partnerStitched.vp0Canvas.width,
+          tileH: partnerStitched.vp0Canvas.height,
+          tabZoom: partnerInfo?.viewportWidth ? meta.partnerPane.tabZoom : 1,
+          win: meta.windowInfo,
+          display: meta.displayInfo,
+          metrics: partnerInfo?.metrics,
+        });
+
+        const partnerVpRgba = getRgbaPixels(
+          partnerStitched.vp0Canvas,
+          partnerEst.width,
+          partnerEst.height,
+        );
+        const partnerAligned = findViewportInScreen({
+          screenRgba: cachedScreenRgba,
+          screenW: appState.screenBitmap.width,
+          screenH: appState.screenBitmap.height,
+          vpRgba: partnerVpRgba,
+          vpW: partnerEst.width,
+          vpH: partnerEst.height,
+          estimate: partnerEst,
+          searchBounds: partnerEst.searchBounds,
+        });
+
+        const pRect = {
+          x: partnerAligned.x,
+          y: partnerAligned.y,
+          width: partnerAligned.width,
+          height: partnerAligned.height,
+        };
+        const overlapX =
+          Math.min(appState.vpRect.x + appState.vpRect.width, pRect.x + pRect.width) -
+          Math.max(appState.vpRect.x, pRect.x);
+
+        if (partnerAligned.status === 'matched' && overlapX < 8) {
+          appState.partner = {
+            pageCanvas: partnerStitched.pageCanvas,
+            scrollbarPx: partnerStitched.scrollbarPx,
+            wasPreScaled: partnerStitched.wasPreScaled,
+            vpRect: pRect,
+            alignment: partnerAligned,
+            meta: meta.partnerPane,
+          };
+        }
+      } catch (partnerErr) {
+        console.warn('[FullCap Preview] No se pudo alinear el panel compañero de vista dividida:', partnerErr);
+      }
     }
   } else if (appState.screenBitmap) {
     // Modo solo visible / página interna restringida
@@ -871,7 +1138,23 @@ async function init() {
   canvasWrapEl.classList.remove('hidden');
   renderComposite();
 
-  if (appState.lastLayout?.wasDownscaled || appState.wasPreScaled) {
+  if (
+    !appState.partner &&
+    appState.screenBitmap &&
+    appState.lastLayout &&
+    !chkCropWindow.checked &&
+    appState.pageCanvas &&
+    appState.pageCanvas.height > (appState.vpRect?.height || 0) + 120 &&
+    ((appState.lastLayout.leftMargin?.width || 0) >= 180 ||
+      (appState.lastLayout.rightMargin?.width || 0) >= 180)
+  ) {
+    addBanner(
+      'Panel lateral detectado (p. ej. Google Lens): se conservó completo a escala 1:1 sin estiramiento. Chrome no permite a las extensiones desplazar el panel lateral interno, pero si abres ambas páginas en Vista dividida (2 pestañas), FullCap Desk desplaza y captura ambos lados completos.',
+      'info',
+    );
+  }
+
+  if (appState.lastLayout?.wasDownscaled || appState.wasPreScaled || appState.partner?.wasPreScaled) {
     addBanner(
       `La imagen final fue reescalada uniformemente a ${previewCanvas.width}×${previewCanvas.height} px para respetar los límites de memoria del lienzo.`,
       'info',

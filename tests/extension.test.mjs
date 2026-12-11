@@ -6,13 +6,16 @@ import { fileURLToPath } from 'node:url';
 
 import {
   computeCompositeLayout,
+  computeSplitCompositeLayout,
   computeTileContentBounds,
   computeTileDrawRect,
   estimateViewportRect,
   findDisplayForWindow,
+  findSplitViewPartnerTab,
   findViewportInScreen,
   isRestrictedUrl,
   isSecureForContentCapture,
+  sampleMarginBackgroundColor,
 } from '../shared/geometry.js';
 import { buildSinglePagePdfFromJpeg } from '../shared/pdf-exporter.js';
 import {
@@ -3816,4 +3819,134 @@ test('computeTileContentBounds excluye scrollbar horizontal y vertical en DPR 1x
   assert.ok(capHelperSrc.includes('savedDocOverflowX'));
   assert.ok(capHelperSrc.includes('savedBodyOverflowX'));
   assert.ok(previewSrc.includes('computeTileContentBounds'));
+});
+
+test('sampleMarginBackgroundColor identifica fondo oscuro de panel Google Lens ignorando tarjetas brillantes centrales', () => {
+  const w = 120;
+  const h = 100;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const inCenterCard = x >= 15 && x < 105 && y >= 10 && y < 85;
+      if (inCenterCard) {
+        rgba[i] = 250;
+        rgba[i + 1] = 80;
+        rgba[i + 2] = 60;
+      } else {
+        rgba[i] = 31;
+        rgba[i + 1] = 31;
+        rgba[i + 2] = 31;
+      }
+      rgba[i + 3] = 255;
+    }
+  }
+  const res = sampleMarginBackgroundColor(rgba, w, h);
+  assert.equal(res.r, 31);
+  assert.equal(res.g, 31);
+  assert.equal(res.b, 31);
+  assert.equal(res.css, 'rgb(31, 31, 31)');
+});
+
+test('findSplitViewPartnerTab filtra pestañas sin vista dividida y URLs restringidas', () => {
+  assert.equal(findSplitViewPartnerTab({ id: 1, splitViewId: -1 }, [{ id: 2, splitViewId: -1, url: 'https://example.com' }]), null);
+  assert.equal(findSplitViewPartnerTab({ id: 1 }, [{ id: 2, splitViewId: 5, url: 'https://example.com' }]), null);
+
+  // Ignora partner chrome-untrusted:// o chrome://
+  assert.equal(
+    findSplitViewPartnerTab(
+      { id: 1, splitViewId: 42, url: 'https://walmart.com' },
+      [
+        { id: 1, splitViewId: 42, url: 'https://walmart.com' },
+        { id: 2, splitViewId: 42, url: 'chrome-untrusted://lens-overlay/' },
+      ],
+    ),
+    null,
+  );
+
+  // Devuelve pestaña web válida emparejada en Split View
+  const partner = findSplitViewPartnerTab(
+    { id: 1, splitViewId: 42, url: 'https://walmart.com' },
+    [
+      { id: 1, splitViewId: 42, url: 'https://walmart.com' },
+      { id: 3, splitViewId: 42, url: 'https://www.google.com/search?udm=26' },
+      { id: 4, splitViewId: -1, url: 'https://other.com' },
+    ],
+  );
+  assert.equal(partner?.id, 3);
+});
+
+test('computeSplitCompositeLayout compone ambos paneles sin traslapes, rellena el más corto y soporta cropToWindow y límites', () => {
+  const layout = computeSplitCompositeLayout({
+    screenW: 1920,
+    screenH: 1080,
+    primary: { vpRect: { x: 964, y: 120, width: 948, height: 912 }, pageH: 5400, scrollbarPx: 17 },
+    partner: { vpRect: { x: 8, y: 120, width: 948, height: 912 }, pageH: 2200, scrollbarPx: 17 },
+    includeHudbar: true,
+    includeTaskbar: true,
+    cropToWindow: false,
+  });
+  assert.ok(layout);
+  assert.equal(layout.hudHeight, 120);
+  assert.equal(layout.taskbarHeight, 48);
+  assert.equal(layout.compositeMiddleH, 5400);
+  assert.equal(layout.partner.bottomFillH, 3200);
+  assert.equal(layout.primary.bottomFillH, 0);
+  assert.equal(layout.outW, 1920);
+  assert.equal(layout.outH, 120 + 5400 + 48);
+  // Tiras no traslapadas: margen izquierdo (0..8), separador central (956..964), margen derecho (1912..1920)
+  assert.deepEqual(
+    layout.marginStrips.map((s) => [s.srcX, s.width, s.borderSide]),
+    [
+      [0, 8, 'right'],
+      [956, 8, 'both'],
+      [1912, 8, 'left'],
+    ],
+  );
+
+  // cropToWindow recorta exactamente a la unión [8..1912]
+  const cropped = computeSplitCompositeLayout({
+    screenW: 1920,
+    screenH: 1080,
+    primary: { vpRect: { x: 964, y: 120, width: 948, height: 912 }, pageH: 5400, scrollbarPx: 0 },
+    partner: { vpRect: { x: 8, y: 120, width: 948, height: 912 }, pageH: 2200, scrollbarPx: 0 },
+    cropToWindow: true,
+  });
+  assert.equal(cropped.outW, 1904);
+  assert.equal(cropped.cropX, 8);
+  assert.equal(cropped.partner.drawX, 0);
+  assert.equal(cropped.primary.drawX, 956);
+  assert.deepEqual(cropped.marginStrips.map((s) => [s.srcX, s.drawX, s.width]), [[956, 948, 8]]);
+
+  // Si hay traslape horizontal >= 8px devuelve null para caer seguro a modo 1 panel
+  assert.equal(
+    computeSplitCompositeLayout({
+      screenW: 1920,
+      screenH: 1080,
+      primary: { vpRect: { x: 500, y: 120, width: 800, height: 800 }, pageH: 2000 },
+      partner: { vpRect: { x: 100, y: 120, width: 500, height: 800 }, pageH: 2000 },
+    }),
+    null,
+  );
+
+  // Respeta maxHeight reescalando uniformemente
+  const scaled = computeSplitCompositeLayout({
+    screenW: 1920,
+    screenH: 1080,
+    primary: { vpRect: { x: 964, y: 120, width: 948, height: 912 }, pageH: 40000 },
+    partner: { vpRect: { x: 8, y: 120, width: 948, height: 912 }, pageH: 3000 },
+    maxHeight: 32000,
+  });
+  assert.equal(scaled.wasDownscaled, true);
+  assert.ok(scaled.outH <= 32000);
+
+  // Verificación estática en preview.js: drawVerticalMargin no estira el panel medio y usa nuevos helpers
+  const previewSrc = fs.readFileSync(path.join(ROOT, 'preview', 'preview.js'), 'utf8');
+  const marginFnMatch = previewSrc.match(/function drawVerticalMargin[\s\S]*?\n\}/);
+  assert.ok(marginFnMatch, 'Debe existir drawVerticalMargin');
+  assert.equal(marginFnMatch[0].includes('midSrcH'), false);
+  assert.equal(marginFnMatch[0].includes('midDstH'), false);
+  assert.ok(marginFnMatch[0].includes('sampleCanvasRegionBackground'));
+  assert.ok(previewSrc.includes('sampleMarginBackgroundColor'));
+  assert.ok(previewSrc.includes('computeSplitCompositeLayout'));
 });

@@ -10,6 +10,7 @@
 import { CAPTURE_MODES, DEFAULTS, LIMITS, MSG, SETTINGS_VERSION } from '../shared/constants.js';
 import {
   deleteCapture,
+  getPartnerCaptureId,
   pruneOldCaptures,
   saveCaptureMeta,
   saveTile,
@@ -17,6 +18,7 @@ import {
 } from '../shared/db.js';
 import {
   findDisplayForWindow,
+  findSplitViewPartnerTab,
   isRestrictedUrl,
   isSecureForContentCapture,
 } from '../shared/geometry.js';
@@ -916,6 +918,10 @@ async function runCapture(
   let contentCaptureReady = false;
   let captureCompleted = false;
   let keepErrorBadge = false;
+  let partnerTab = null;
+  let partnerPrepared = false;
+  let partnerPageInfo = null;
+  let partnerTabZoom = 1;
 
   chrome.storage.local.remove('lastCaptureError').catch(() => {});
 
@@ -1040,6 +1046,43 @@ async function runCapture(
         throw new Error(prepRes?.error || 'No se pudo preparar el desplazamiento de la página');
       }
       pageInfo = prepRes.info;
+
+      if (effectiveMode === CAPTURE_MODES.FULL_DESK) {
+        const windowTabs = await chrome.tabs.query({ windowId: tab.windowId }).catch(() => []);
+        const splitNone =
+          typeof chrome.tabs?.SPLIT_VIEW_ID_NONE === 'number' ? chrome.tabs.SPLIT_VIEW_ID_NONE : -1;
+        const candidatePartner = findSplitViewPartnerTab(tab, windowTabs, splitNone);
+        if (candidatePartner?.id) {
+          try {
+            await ensureHelperInjected(candidatePartner.id);
+            const prepPartnerRes = await sendCaptureHelperMessage(
+              candidatePartner.id,
+              {
+                type: MSG.PREPARE_SCROLL,
+                hideSticky: settings.hideSticky,
+              },
+              { timeoutMs: 10000, retryOnChannelClose: true },
+            );
+            if (prepPartnerRes?.ok && prepPartnerRes.info) {
+              partnerTab = candidatePartner;
+              partnerPrepared = true;
+              partnerPageInfo = prepPartnerRes.info;
+              partnerTabZoom = await chrome.tabs.getZoom(candidatePartner.id).catch(() => 1);
+            }
+          } catch (partnerPrepErr) {
+            console.warn(
+              '[FullCap] No se pudo preparar el panel compañero de vista dividida:',
+              partnerPrepErr?.message || partnerPrepErr,
+            );
+            partnerTab = null;
+            partnerPrepared = false;
+            partnerPageInfo = null;
+          } finally {
+            await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+            await sleep(120);
+          }
+        }
+      }
     } else if (!restricted && effectiveMode === CAPTURE_MODES.VISIBLE_DESK) {
       try {
         await ensureHelperInjected(tab.id);
@@ -1138,6 +1181,40 @@ async function runCapture(
       hitTileLimit: scrollSummary.hitTileLimit,
     });
 
+    if (effectiveMode === CAPTURE_MODES.FULL_DESK && partnerTab && partnerPrepared && partnerPageInfo) {
+      try {
+        setBadge('2/2');
+        await chrome.tabs.update(partnerTab.id, { active: true }).catch(() => {});
+        await sleep(220);
+        const partnerCaptureId = getPartnerCaptureId(captureId);
+        const partnerSummary = await runScrollCapture(
+          partnerTab,
+          partnerCaptureId,
+          settings,
+          partnerPageInfo,
+        );
+        await saveCaptureMeta({
+          id: captureId,
+          partnerPane: {
+            url: partnerTab.url || '',
+            title: partnerTab.title || '',
+            pageInfo: partnerPageInfo,
+            tabZoom: partnerTabZoom,
+            tileCount: partnerSummary.tilesMeta.length,
+            totalHeightCss: partnerSummary.totalHeightCss,
+            hitTileLimit: partnerSummary.hitTileLimit,
+          },
+        });
+      } catch (partnerCapErr) {
+        console.warn(
+          '[FullCap] Error capturando panel compañero de vista dividida (se conserva panel principal):',
+          partnerCapErr?.message || partnerCapErr,
+        );
+      } finally {
+        await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+      }
+    }
+
     await pruneOldCaptures(LIMITS.KEEP_CAPTURES);
     captureCompleted = true;
 
@@ -1179,6 +1256,9 @@ async function runCapture(
   } finally {
     if (helperInjected && tab?.id) {
       chrome.tabs.sendMessage(tab.id, { type: MSG.RESTORE_PAGE }, { frameId: 0 }).catch(() => {});
+    }
+    if (partnerPrepared && partnerTab?.id) {
+      chrome.tabs.sendMessage(partnerTab.id, { type: MSG.RESTORE_PAGE }, { frameId: 0 }).catch(() => {});
     }
     if (!keepErrorBadge) {
       setBadge('');
